@@ -498,14 +498,14 @@ int main() {
                                         // clears the currently active Discord Rich Presence (activity)
                                         client->ClearRichPresence();
                                         // waits a few seconds
-                                        std::this_thread::sleep_for(std::chrono::seconds(3));
+                                        std::this_thread::sleep_for(std::chrono::seconds(2));
                                         // reset loop
                                         continue;
                                     }
                                     // if playback is cut, and the pause has been sent to Python
                                     else if (CurrentRPData.PlaybackState == false && PauseAcknowledged == true) {
                                         // waits a few seconds
-                                        std::this_thread::sleep_for(std::chrono::seconds(3));
+                                        std::this_thread::sleep_for(std::chrono::seconds(2));
                                         // reset loop
                                         continue;
                                     }
@@ -812,7 +812,7 @@ int main() {
                             // adds 1 to the error counter
                             ErrorCount += 1;
                             // pauses the thread for a bit (prevents crazy CPU spikes)
-                            std::this_thread::sleep_for(std::chrono::seconds(2));
+                            std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
                         } // else close
                         
@@ -823,29 +823,29 @@ int main() {
                 // if the song/pause hasn't changed and 15s hasn't passed
                 else {
                     // pauses the thread for a bit (prevents crazy CPU spikes)
-                    std::this_thread::sleep_for(std::chrono::seconds(2));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
                     // goes back to start of loop
                     continue;
                 }
                 
-                // pauses the update loop for 2 seconds
-                std::this_thread::sleep_for(std::chrono::seconds(2));
+                // pauses the thread for a bit (prevents crazy CPU spikes)
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 
                 } // while(running) close bracket
 
-                // detaches itself from the main thread so as to not stop the discord communications updates
-                }).detach(); // thread close bracket
+            // detaches itself from the main thread so as to not stop the discord communications updates
+            }).detach(); // thread close bracket
 
-            } // if !RPC check
+        } // if !RPC check
 
-        } // closes the "if status ready" check 
+    } // closes the "if status ready" check 
 
-        // if the status for Discord client isn't ready for some reason (auth fail, something else?)
-        else if (error != discordpp::Client::Error::None) {
-            // user inform
-            std::cerr << "Failed to connect to Discord\nCPPFAIL" << std::endl;
-        }
-    }); // client callback close bracket
+    // if the status for Discord client isn't ready for some reason (auth fail, something else?)
+    else if (error != discordpp::Client::Error::None) {
+        // user inform
+        std::cerr << "Failed to connect to Discord\nCPPFAIL" << std::endl;
+    }
+}); // client callback close bracket
 
 // initializes variables for tokens and time
 std::string savedAccessToken, savedRefreshToken;

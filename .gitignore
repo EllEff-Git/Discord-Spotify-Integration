@@ -13,6 +13,8 @@ Discord/ids.txt
 config.ini
 compiler.py
 installer.py
+temp.py
+shuffleCharter.py
 compilerFiles
 DSIver.py
 DSI.iss

@@ -14,9 +14,9 @@ It's easy to run, even easier to configure and features a ton of vast customisat
 
 **But why?** <br/>
 
-- If you're someone that likes to see more, different, bigger numbers. <br/>
+- If you're someone that likes to see more, different, bigger numbers. Why not show off your top artists and tracks? <br/>
 
-- If you'd like to customise your activity fields to your heart's content. <br/>
+- If you'd like to customise your Discord's listening activity to your heart's content. <br/>
 
 - Unlike the default Spotify behavior, this uses the Activity method, which means it doesn't enter an "away" state and hide itself. <br/>
 
@@ -25,6 +25,8 @@ It's easy to run, even easier to configure and features a ton of vast customisat
 - If you prefer to hide certain songs, you can blacklist individual songs and display your favorites instead. *(>v0.5.2.0537)* <br/>
 
 - Want to occasionally go private? There's an option to pause Rich Presence updating, so you can jam out in peace. *(>v0.11.19.1046)* <br/>
+
+- Tired of Spotify's default Shuffle sucking? DSI has an included queue method that offers more options and better "true" randomness to your listening habits. *(>v0.12.)* <br/>
 
 ## Download
 ### [Download latest](https://github.com/EllEff-Git/Discord-Spotify-Integration/releases/latest/download/DSI-Setup.exe)

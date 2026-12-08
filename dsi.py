@@ -12,6 +12,8 @@ from spotipy.exceptions import SpotifyException
 # Required to check for exceptions (errors)
 from collections import deque
 # Required for "console-like" UI logging
+from typing import Callable
+# Required for type-hinting a function
 import struct, psutil
 # Required for C++ communication and management
 from datetime import datetime
@@ -22,7 +24,7 @@ from PyQt6.QtWidgets import *
 # Required for the main window
 from flask import Flask
 # Required for cross-communication between DSI and SBO
-from DSIver import Version
+from DSIver import Version, IsBeta
 # Version manager
 
 
@@ -77,16 +79,20 @@ shaaConfigExePath = os.path.join(qtFolderPath, "shaaWindow", "shaaWindow.exe")
 
 secretConfigPath = os.path.join(configFolderPath, "secretConfig.json")
 """The main configuration file, contains client secret info"""
+spotifyConfigPath = os.path.join(configFolderPath, "spotifyConfig.json")
+"""The Spotify 'configuration' file, contains Spotify playlist IDs"""
 
 statsPath = os.path.join(configFolderPath, "statistics.json")
 """The DSI statistics file path"""
+debugMapPath = os.path.join(configFolderPath, "debugMap.json")
+"""The debug map file path"""
 
 ### Token/ID ###
 
 spCache = os.path.join(configFolderPath, "spotifycache.json")
-"""The directory where the spotify cache (token) sits in"""
+"""The file where the spotify cache (token) sits (DSI/spotifycache.json)"""
 idDir = os.path.join(configFolderPath, "discordIDs.json")
-"""The directory where discordIDs.json lives (inside DSI/Discord/discordIDs.json)"""
+"""The file where the C++ prerequisites live (DSI/discordIDs.json)"""
 
 ### Song Details ###
 
@@ -120,10 +126,12 @@ cppPath = os.path.join(directory, "Discord", cppExe)
 cppDir = os.path.dirname(cppPath) 
 """The directory the C++ exe lives in"""
 
-### GitHub URL ###
+### GitHub Versioning ###
 
 gURL = "https://api.github.com/repos/EllEff-Git/Discord-Spotify-Integration/tags"
 """The GitHub URL to make update check requests to"""
+gUpdateTime = 0
+"""The UNIX time to next check for an update"""
 
 
 
@@ -137,11 +145,17 @@ dsiVisualConfig = {}
 """The config file with DSI customisation config"""
 shaaConfig = {}
 """The config file specifically for SHA(A) features"""
+spotifyConfig = {}
+"""The Spotify actionable items file (playlist IDs, custom button #), dict"""
 
 blacklist = {}
 """The blacklist of songs from blacklist.json"""
 maplessURIs = {}
 """The dictionaries of URIs from uriList.json"""
+recentTracks = deque(maxlen = 50)
+"""A deque of recently played tracks (up to 50)"""
+debugMap = {}
+"""A testing map to house Spotify API-related data - BETA ONLY"""
 
 spotifyClientID = None
 """Spotify Client ID, string"""
@@ -439,6 +453,30 @@ class DSI_MainWindow(QMainWindow):
         self.move(self.windowPosX, self.windowPosY)
         # moves the window to the defined points (center)
 
+    ### Windows Tray ###
+
+        self.trayIcon = QSystemTrayIcon(QIcon(self.mainIcon), self)
+        # forms a tray icon to allow minimising
+        self.trayIcon.setToolTip("DSI")
+        # tooltip to display on hover
+
+        self.trayMenu = QMenu()
+        # items to serve
+
+        self.showAction = self.trayMenu.addAction("Show")
+        self.quitAction = self.trayMenu.addAction("Quit")
+        # adds tray actions to show / quit
+
+        self.showAction.triggered.connect(self.showNormal)
+        # pressing show shows the window
+        self.quitAction.triggered.connect(lambda: self.stopper("Shut Down"))
+        # pressing quit calls the save and close function
+
+        self.trayIcon.setContextMenu(self.trayMenu)
+        # ties the menu to the icon
+        self.trayIcon.show()
+        # enables the icon
+
     ### UI Element Base ###
 
         self.container = QWidget()
@@ -566,7 +604,7 @@ class DSI_MainWindow(QMainWindow):
         self.userInputField.setFixedSize(300, 30)
         # sets size
         self.mainLayout.addWidget(self.userInputField, 2, 1, alignment=Qt.AlignmentFlag.AlignCenter)
-        # adds the qline to layout (middle middle)
+        # adds the qline to layout (top middle)
         self.userInputField.hide()
         # hides by default
 
@@ -576,8 +614,8 @@ class DSI_MainWindow(QMainWindow):
         # tooltip
         self.submitButton.setFixedSize(60, 35)
         # sets size
-        self.mainLayout.addWidget(self.submitButton, 3, 1, alignment=Qt.AlignmentFlag.AlignLeft)
-        # adds the button to layout (middle right)
+        self.mainLayout.addWidget(self.submitButton, 3, 1, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds the button to layout (middle middle)
         self.submitButton.hide()
         # hides by default
 
@@ -732,7 +770,6 @@ class DSI_MainWindow(QMainWindow):
         # sets fixed size
         self.currentSongInfoButton.setToolTip("Display details about the currently playing song")
         # tooltip
-
         self.currentSongInfoButton.clicked.connect(self.songDetailsWindow)
         # connects the button click to the detail display
 
@@ -742,7 +779,6 @@ class DSI_MainWindow(QMainWindow):
         # sets fixed size
         self.uriMapConfigureButton.setToolTip("Open a window to modify the mapped URI entries")
         # tooltip
-
         self.uriMapConfigureButton.clicked.connect(lambda: self.openSubWindow("URI"))
         # connects the button click to the URI manipulation display
 
@@ -752,11 +788,41 @@ class DSI_MainWindow(QMainWindow):
         # sets fixed size
         self.pauseCPPbutton.setToolTip("Places the Discord Rich Presence updates in a paused state\nThis program continues to work, but won't send data to the Discord API")
         # tooltip
-
         self.pauseCPPbutton.clicked.connect(self.pauseRPUpdates)
         # connects the button click to the C++ pausing function
         self.cppPauseStatus = False
         # boolean to store the C++ pause status in (True = updates paused, False = updating as per usual)
+
+        self.playlistWindowButton = QPushButton("Playlist\nSelection")
+        # a button to display Spotify playlist selection (to->from)
+        self.playlistWindowButton.setFixedSize(125, 50)
+        # sets fixed size
+        self.playlistWindowButton.setToolTip("Opens the playlist manipulation window\nUsed to quick-add and/or remove items from selected playlists")
+        # tooltip
+        self.playlistWindowButton.clicked.connect(lambda: self.openSubWindow("Playlist"))
+        # connects the button click to displaying the playlist selection window
+
+        self.queueItemsButton = QPushButton("Queue\nTracks")
+        # a button to display Spotify queueing options (true random)
+        self.queueItemsButton.setFixedSize(125, 50)
+        # sets fixed size
+        self.queueItemsButton.setToolTip("Opens the queue manipulation window\nUsed to queue truly randomised sets of tracks")
+        # tooltip
+        self.queueItemsButton.clicked.connect(lambda: self.openSubWindow("Queue"))
+        # connects the button click to displaying the queue selection window
+
+        self.betaDebugButton = QPushButton("Beta\nDebug")
+        # a button to display beta testing options
+        self.betaDebugButton.setToolTip("Opens the beta debugging menu for quick-access actions")
+        # tooltip
+        self.betaDebugButton.setFixedSize(125, 50)
+        # sets fixed size
+        if IsBeta is False:
+        # if the program is not in beta mode
+            self.betaDebugButton.hide()
+            # hides the button
+        self.betaDebugButton.clicked.connect(lambda: self.openSubWindow("Debug"))
+        # connects the button click to displaying the beta testing options
 
     ### Status Elements ###
 
@@ -977,6 +1043,9 @@ class DSI_MainWindow(QMainWindow):
         self.configWindow = None
         self.uriWindow = None
         self.actionWindow = None
+        self.playlistWindow = None
+        self.queueWindow = None
+        self.debugWindow = None
         # stores a referenceless placeholder for internal window classes
 
     ### Keybinds ###
@@ -999,6 +1068,8 @@ class DSI_MainWindow(QMainWindow):
 
     def checkUpdate(self):
         """Function that checks if there's a new version of the program"""
+        global gUpdateTime
+        # global -> local
 
         try:
         # tries to get tags
@@ -1051,6 +1122,8 @@ class DSI_MainWindow(QMainWindow):
             self.versionTag.setText(f"DSI v{self.version}\nUpdate check failed")
             # error prompt
 
+        gUpdateTime = (time.time() + 604800)
+        # sets the next update time to be a week from this moment ((7 x 24) x (60 x 60) = 168 x 3600 = 604800 (seconds))
         self.blacklistButtons("init")
         # calls the blacklist button decider with init command (hides all buttons)
 
@@ -1061,7 +1134,7 @@ class DSI_MainWindow(QMainWindow):
 
         if timestampStyle != "off":
         # ensures the option isn't off or empty
-            time = (self.Time() + "\n")
+            time = (self.timestamper() + "\n")
         # stores the time string with a spacer
         else:
         # if it is
@@ -1298,12 +1371,23 @@ class DSI_MainWindow(QMainWindow):
     def openSubWindow(self, window: str):
         """Function to open an instantiated window"""
 
-        if window == "Config":
+        self.actionWindow.actionWindowLabel.setText("")
+        # resets the text when called
+
+        if window == "Action":
+        # requested window is the action window
+            if self.actionWindow:
+            # if the window is defined
+                self.actionWindow.show()
+                # shows the window to allow action calls
+
+        elif window == "Config":
         # requested window is the config window
             if self.configWindow:
             # if the window is defined
                 self.configWindow.show()
                 # shows the window to open configs
+
         elif window == "URI":
         # requested window is the URI manipulation window
             if self.uriWindow:
@@ -1314,12 +1398,39 @@ class DSI_MainWindow(QMainWindow):
                 # hides the action window (to let the URI window go on top)
                 self.uriWindow.show()
                 # shows the window to modify URI mappings
-        elif window == "Action":
-        # requested window is the action window
-            if self.actionWindow:
+
+        elif window == "Playlist":
+        # requested window is the playlist manipulation window
+            if self.playlistWindow:
             # if the window is defined
-                self.actionWindow.show()
-                # shows the window to allow action calls
+                self.actionWindow.hide()
+                # hides the action window
+                self.playlistWindow.show()
+                # shows the window to modify playlist(s)
+        
+        elif window == "Queue":
+        # requested window is the queue manipulation window
+            if enableMapping:
+            # if URI mapping is enabled (required to obtain queue URIs)
+                if self.queueWindow:
+                # if the window is defined
+                    self.actionWindow.hide()
+                    # hides the action window
+                    self.queueWindow.refreshAndShow()
+                    # calls the refresh function to reload values then show
+            else:
+            # not enabled
+                self.actionWindow.actionWindowLabel.setText("URI mapping is not enabled, can't queue tracks!\nPlease enable it in the functional config!")
+                # user inform
+        
+        elif window == "Debug":
+        # requested window is the debugging menu
+            if self.debugWindow:
+            # if the window is defined
+                self.actionWindow.hide()
+                # hides the action window
+                self.debugWindow.show()
+                # shows the window to access debug options
 
 ### URI Mapper Window ###
 
@@ -1333,6 +1444,8 @@ class DSI_MainWindow(QMainWindow):
             returnCode = uriMapper.wait()
             # waits for the mapper to finish (blocking), captures exit code
 
+            time.sleep(3)
+            # waits a couple seconds
             self.labelSwap.emit(f"URI mapper finished, reloading map", 2)
             # user inform
             URIFileReader("Map")
@@ -1426,13 +1539,13 @@ class DSI_MainWindow(QMainWindow):
 
         elif action == "Add":
         # if the action is to add the song to the blacklist
-            if len(blacklist) >= 60:
-            # if there's already over 60 items in the blacklist 
-            # generally speaking, intended to be 50 blacklist + 10 whitelist, but if filling blacklist first, then whitelist, allows for 70
+            if len(blacklist) >= 100:
+            # if there's already over 100 items in the blacklist 
+            # generally speaking, intended to be 90 blacklist + 10 whitelist, but if filling blacklist first, then whitelist, allows for 110
                 self.labelSwap.emit(f"Can't blacklist {track}, list is too long!", 3)
                 # user inform
             else:
-            # not more than 60 items yet
+            # not more than 100 items yet
                 blacklist[uri] = {"status": "blacklisted", "info": blacklistInfo}
                 # sets the blacklist entry for the URI to blacklisted (status + info dictionary)
                 status = "blacklisted"
@@ -1641,9 +1754,7 @@ class DSI_MainWindow(QMainWindow):
 ### Blacklist Writer ###
 
     def blacklistWriter(self):
-        """A function to write the blacklist of songs to file"""
-        global blacklist
-        # global -> local
+        """Function to write the blacklist of songs to file"""
 
         with open(blacklistPath, "w", encoding="utf-8") as blkList:
         # opens the blacklist file in write mode
@@ -1653,10 +1764,36 @@ class DSI_MainWindow(QMainWindow):
         self.labelSwap.emit("Blacklist file updated!", 3)
         # user update
 
+### Playlist Writer ###
+
+    def playlistConfigWriter(self):
+        """Function to write the Spotify 'config' to file"""
+
+        with open(spotifyConfigPath, "w", encoding="utf-8") as sptCfg:
+        # opens the spotify 'config' file in write mode
+            json.dump(spotifyConfig, sptCfg, indent=3)
+            # dumps the dictionary to file
+
+        self.labelSwap.emit("Playlist info updated!", 3)
+        # user update
+
+### Debug Map Writer ###
+
+    def debugMapWriter(self):
+        """Function to write the Spotify debug map to file"""
+
+        with open(debugMapPath, "w", encoding="utf-8") as dbgMap:
+        # opens the debug file in write mode
+            json.dump(debugMap, dbgMap, indent=4)
+            # dumps the dictionary to file
+
+        self.labelSwap.emit("Debug map updated!", 3)
+        # user update
+
 ### Program Restart Helper ###
 
     def restartHelper(self, status: bool):
-        """A function to transition the UI from running to restart-able or from a restart call back to running"""
+        """Function to transition the UI from running to restart-able or from a restart call back to running"""
 
         if status:
         # status = True means restart -> running
@@ -1703,27 +1840,55 @@ class DSI_MainWindow(QMainWindow):
                 self.restartTimer.start(1800000)
                 # starts the timer with 1,800,000 milliseconds (1800 seconds)
 
+### Ignore Close ###
+
+    def closeEvent(self, event: QEvent):
+        """Function to prevent closing via the X button"""
+        event.ignore()
+        # ignores the closing event (pressing X)
+        self.hide()
+        # hides the window instead (can be grabbed from tray)
+
+### Tray -> Show ###
+
+    def TrayIconActivated(self, reason: QSystemTrayIcon.ActivationReason):
+        """Function to reopen the window from the icon tray"""
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+        # if the reason is a double click
+            self.showNormal()
+            # shows the window
+            self.activateWindow()
+            # pulls to front
+
 ### Program Closer ###
 
     def stopper(self, severity: str):
         """A function to close the program gracefully, saving progress"""
-        global blacklist, maplessURIs, stopLooper, lastDSIsave
+        global stopLooper, lastDSIsave
         # global -> local
 
-        self.labelSwap.emit("Saving DSI statistics...", 3)
-        # user update
+        if startTime + 30 < time.time():
+        # if it hasn't been at least 30 seconds since the last save
 
-        self.blacklistWriter()
-        # calls the blacklist writer to save the blacklist
-        if enableMapping:
-        # if mapping is enabled
-            uriWriter(maplessURIs)
-            # calls the URI writer with the current list of URIs to save it
-        statsWriter("Save")
-        # calls the statistics writer with Save
+            self.labelSwap.emit("Saving DSI statistics...", 3)
+            # user update
 
-        lastDSIsave = time.time()
-        # saves the last time DSI was saved (prevents really fast updates)
+            self.blacklistWriter()
+            # calls the blacklist writer to save the blacklist
+            if enableMapping:
+            # if mapping is enabled
+                uriWriter(maplessURIs)
+                # calls the URI writer with the current list of URIs to save it
+            statsWriter("Save")
+            # calls the statistics writer with Save
+
+            lastDSIsave = time.time()
+            # saves the last time DSI was saved (prevents really fast updates)
+
+        if lastDSIsave >= gUpdateTime:
+        # if it's been over a week since the github version check (update timer exceeded)
+            self.checkUpdate()
+            # runs the update checking program
 
         if severity != "Auto-Save":
         # if the severity isn't to use as a save function
@@ -1745,8 +1910,14 @@ class DSI_MainWindow(QMainWindow):
 
             if severity == "Shut Down":
             # called to shut down
-                self.mainConfigWrite()
+                self.playlistConfigWriter()
+                # calls the playlist/spotify config writer to save the playlist config
+                self.functionConfigWriter()
                 # ensures the config is up-to-date with position and location data
+                if IsBeta:
+                # if in beta mode
+                    self.debugMapWriter()
+                    # calls the debug map writer
                 self.close()
                 # closes the window
                 startApp.quit()
@@ -1833,7 +2004,7 @@ class DSI_MainWindow(QMainWindow):
                 # resets the thread reference
                 songThreadEvent.clear()
                 # clears the flag that was set
-                songThread = threading.Thread(target = song, daemon=True, args=(pictureQueue, songThreadEvent,))
+                songThread = threading.Thread(target = songParser, daemon=True, args=(pictureQueue, songThreadEvent,))
                 # creates the song thread
                 songThread.start()
                 # starts the thread
@@ -1896,7 +2067,7 @@ class DSI_MainWindow(QMainWindow):
                 # opens the SHAA config
                     secretConfig = json.load(scrtCfg)
                     # stores the loaded config
-                    self.requiredItemGrab()
+                    self.requiredItemsGrab()
                     # calls the next stage
             except:
             # if the file can't be found/opened
@@ -1907,7 +2078,7 @@ class DSI_MainWindow(QMainWindow):
             self.requiredItemsFail(1)
             # calls the fail function to reconstruct
 
-    def requiredItemGrab(self):
+    def requiredItemsGrab(self):
         """A function to grab and push the required items, when they're found"""
         global spotifyClientID, spotifyClientSecret, spotifyRedirect, discordAppID
         # global -> local
@@ -1921,14 +2092,14 @@ class DSI_MainWindow(QMainWindow):
             # updates all the global variables
             self.labelSwap.emit("All required items loaded successfully, proceeding...", 0)
             # user update
-            self.configsLoadCheck()
+            self.timeGrabber()
             # moves to next stage
         except:
         # if it fails (something's wrong with the file/input)
             self.requiredItemsFail(2)
             # calls the fail function to reconstruct
 
-    def requiredItemsFail(self, state):
+    def requiredItemsFail(self, state: int):
         """A function to handle missing required items (re-input)"""
         global secretConfig, spotifyClientID, spotifyClientSecret, spotifyRedirect, discordAppID
         # global -> local
@@ -1967,84 +2138,67 @@ class DSI_MainWindow(QMainWindow):
             except:
             # if it can't open the file
                 None
-                # does nothing, because the map remains empty
+                # does nothing -> the map remains empty -> gets filled via input
 
-            try:
+            spotifyClientID = secretConfig.get("Spotify_Client_ID", None)
             # tries to grab the item from stored config
-                spotifyClientID = secretConfig["Spotify_Client_ID"]
-            except:
-            # if it can't
+            if spotifyClientID is None:
+            # if the grab resulted in nothing
                 spotifyClientID = self.requiredItemInput("Spotify_Client_ID")
                 # calls the input field to grab a new one instead
                 secretConfig["Spotify_Client_ID"] = spotifyClientID
                 # stores the client ID 
-            try:
+
+            spotifyClientSecret = secretConfig["Spotify_Client_Secret"]
             # tries to grab the item from stored config
-                spotifyClientSecret = secretConfig["Spotify_Client_Secret"]
-            except:
+            if spotifyClientSecret is None:
+            # if the grab resulted in nothing
                 spotifyClientSecret = self.requiredItemInput("Spotify_Client_Secret")
                 # calls the input field to grab a new one instead
                 secretConfig["Spotify_Client_Secret"] = spotifyClientSecret
                 # stores the client secret
-            try:
+
+            spotifyRedirect = secretConfig.get("Spotify_Redirect_URI", None)
             # tries to grab the item from stored config
-                spotifyRedirect = secretConfig["Spotify_Redirect_URI"]
-            except:
+            if spotifyRedirect is None:
+            # if the grab resulted in nothing
                 spotifyRedirect = self.requiredItemInput("Spotify_Redirect_URI")
                 # calls the input field to grab a new one instead
                 secretConfig["Spotify_Redirect_URI"] = spotifyRedirect
                 # stores the redirect URL
 
-            try:
+            discordAppID = secretConfig.get("Discord_Application_ID", None)
             # tries to grab the item from stored config
-                discordAppID = secretConfig["Discord_Application_ID"]
-            except:
+            if discordAppID is None:
+            # if the grab resulted in nothing
                 discordAppID = self.requiredItemInput("Discord_Application_ID")
                 # calls the input field to grab a new one instead
                 secretConfig["Discord_Application_ID"] = discordAppID
                 # stores the discord application ID
-
-        self.userInputField.hide()
-        self.submitButton.hide()
-        # hides the button and input field once done
 
         with open(secretConfigPath, "w", encoding="utf-8") as scrtCfg:
         # opens the secret config/makes new one
             json.dump(secretConfig, scrtCfg, indent=3)
             # saves the config to file
 
-        self.labelSwap.emit("Required items stored successfully, proceeding...", 0)
-        # user update
+        if state != 3:
+        # any state but 3 (3 is save-only, called externally)
+            self.labelSwap.emit("Required items stored successfully, proceeding...", 0)
+            # user update
+            self.userInputField.hide()
+            self.submitButton.hide()
+            # hides the button and input field once done
+            self.timeGrabber()
+            # moves to next stage
 
-        self.configsLoadCheck()
-        # moves to next stage
-
-    def requiredItemInput(self, field):
+    def requiredItemInput(self, field: str):
         """Function to prompt user for a required item"""
 
         self.userInputField.setText("")
         # clears the text
 
-        if field == "Spotify_Client_ID":
-        # if the requested field is spotify client id
-            fieldString = "Spotify Client ID"
-            # forms a user-readable string
-
-        elif field == "Spotify_Client_Secret":
-        # if the requested field is
-            fieldString = "Spotify Client Secret"
-            # forms a user-readable string
-
-        elif field == "Spotify_Redirect_URI":
-        # if the requested field is
-            fieldString = "Spotify Redirect URI"
-            # forms a user-readable string
-
-        elif field == "Discord_Application_ID":
-        # if the requested field is discord app id
-            fieldString = "Discord Application ID"
-            # forms a user-readable string
-
+        fieldString = field.replace("_", " ")
+        # replaces the argument field's underscores (easier to store) with spaces (more UX-friendly)
         self.labelSwap.emit(f"Please enter your {fieldString}", 0)
         # sets the label to request for the passed info
 
@@ -2062,10 +2216,8 @@ class DSI_MainWindow(QMainWindow):
         inputLoop.exec()
         # runs until the button is pressed
 
-        userInputTemp = self.inputGrabber()
+        userInput = self.userInputGrab()
         # calls the input grabber to get the text from the input field
-        userInput = userInputTemp.strip()
-        # removes potential whitespace at start/end
 
         if userInput == "" or userInput == None:
         # if the returned user input field is empty
@@ -2076,14 +2228,14 @@ class DSI_MainWindow(QMainWindow):
             return userInput
             # returns to calling function
 
-    def inputGrabber(self):
+    def userInputGrab(self):
         """Function to grab the user input field text and return it"""
-        return self.userInputField.text()
+        return self.userInputField.text().strip()
         # just grabs the text from the user input field and returns it
 
 ### UI Class -> Config ###
 
-    def configRun(self, config: str) -> dict | None: 
+    def configRun(self, config: str) -> dict: 
         """Function to read the configuration files"""
 
         if config == "Function":
@@ -2097,7 +2249,7 @@ class DSI_MainWindow(QMainWindow):
                 # tries to open the json file
                     with open(funcConfigPath, "r", encoding="utf-8") as fncCfg:
                     # opens the config file in read mode
-                        functionConfig = json.load(fncCfg)
+                        functionConfig = dict(json.load(fncCfg))
                         # stores the loaded json file as functionConfig
                         return functionConfig
                         # returns the config
@@ -2105,12 +2257,12 @@ class DSI_MainWindow(QMainWindow):
                 # if there's an error
                     self.labelSwap.emit(f"Error reading the functional configuration file: {err}", 2)
                     # user inform
-                    return None
-                    # None return
+                    return {}
+                    # empty dict return
             else:
             # config doesn't exist
-                return None
-                # None return
+                return {}
+                # empty dict return
 
         elif config == "DSI":
         # DSI visual config load call
@@ -2123,7 +2275,7 @@ class DSI_MainWindow(QMainWindow):
                 # tries to open the json file
                     with open(dsiConfigPath, "r", encoding="utf-8") as jsCfg:
                     # opens the config file in read mode
-                        dsiVisualConfig = json.load(jsCfg)
+                        dsiVisualConfig = dict(json.load(jsCfg))
                         # stores the loaded json file as jsonConfig
                         return dsiVisualConfig
                         # returns the config
@@ -2131,12 +2283,33 @@ class DSI_MainWindow(QMainWindow):
                 # if there's an error
                     self.labelSwap.emit(f"Error reading the DSI visual configuration file: {err}", 2)
                     # user inform
-                    return None
-                    # None return
+                    return {}
+                    # empty dict return
             else:
             # if the dsi configuration doesn't exist
-                return None
-                # None return
+                return {}
+                # empty dict return
+
+        elif config == "Spotify":
+        # Spotify "config" load call
+            if os.path.isfile(spotifyConfigPath):
+            # if the spotify configuration file does exist
+                try:
+                # tries to read
+                    with open(spotifyConfigPath, "r", encoding="utf-8") as sptCfg:
+                    # opens the Spotify config
+                        spotifyConfig = dict(json.load(sptCfg))
+                        # stores the loaded config
+                        return spotifyConfig
+                        # returns the config
+                except:
+                # if the file can't be opened
+                    return {}
+                    # empty dict return
+            else:
+            # if the file doesn't exist
+                return {}
+                # empty dict return
 
         elif config == "SHAA":
         # SHAA config load call
@@ -2147,7 +2320,7 @@ class DSI_MainWindow(QMainWindow):
                 # tries to read the SHAA config file (try because it's not necessary, can be skipped)
                     with open(shaaConfigPath, "r", encoding="utf-8") as shaaCfg:
                     # opens the SHAA config
-                        shaaConfig = json.load(shaaCfg)
+                        shaaConfig = dict(json.load(shaaCfg))
                         # stores the loaded config
                         return shaaConfig
                         # returns the config
@@ -2155,27 +2328,27 @@ class DSI_MainWindow(QMainWindow):
                 # if the file can't be opened
                     self.labelSwap.emit(f"Error reading the SHA addon configuration file: {err}", 0)
                     # user update
-                    return None
+                    return {}
                     # None return
             else:
             # if the file doesn't exist
-                return None
+                return {}
                 # None return
 
 ### Config Load Sequence ###
 
-    def configsLoadCheck(self):
+    def configLoadCheck(self):
         """Function that loads the configs in sequence and checks their validity"""
-        global functionConfig, dsiVisualConfig, shaaConfig, skipConfigWindow
+        global functionConfig, dsiVisualConfig, shaaConfig, spotifyConfig, skipConfigWindow
         # global -> local
 
-    ### Functional ###
+    ### Functional Config ###
 
         functionConfig = self.configRun("Function")
         # runs the config runner and grabs the returned config
 
-        if functionConfig is not None:
-        # if the reader returned a config, not just None
+        if functionConfig:
+        # if the reader returned a config, not just an empty dict
             skipConfigWindow = functionConfig.get("disableCfgWin", False)
             # whether to prompt user with config window or not, boolean
             if skipConfigWindow:
@@ -2186,9 +2359,9 @@ class DSI_MainWindow(QMainWindow):
             if functionConfig.get("autoSaveTimer") is None or functionConfig.get("autoRestart") is None or functionConfig.get("savePosData") is None:
             # if any of the latest config option additions don't exist in the file
                 skipConfigWindow = False
-                # forces the variable off, to force a config check from user
+                # forces the variable off, to force a config check from user (ensures user is aware of new additions)
 
-        if functionConfig is None or not skipConfigWindow:
+        if not functionConfig or not skipConfigWindow:
         # if the file doesn't exist, needs to be re-configured or the boolean to skip the config is off
             self.hide()
             # hides the mainWindow (otherwise appears frozen)
@@ -2203,12 +2376,12 @@ class DSI_MainWindow(QMainWindow):
                 functionConfig = self.configRun("Function")
                 # re-runs the config read for the functional config
 
-    ### DSI Visual ###
+    ### DSI Visual Config ###
 
         dsiVisualConfig = self.configRun("DSI")
         # runs the config runner and grabs the returned config
 
-        if dsiVisualConfig is None or not skipConfigWindow:
+        if not dsiVisualConfig or not skipConfigWindow:
         # if the file doesn't exist, needs to be re-configured or the boolean to skip the config is off
             self.hide()
             # hides the mainWindow (otherwise appears frozen)
@@ -2223,36 +2396,53 @@ class DSI_MainWindow(QMainWindow):
                 dsiVisualConfig = self.configRun("DSI")
                 # re-runs the config read for the DSI visual config
 
-    ### SHAA Config ###
+    ### Spotify Config ###
 
-        nextTimer = 50
-        # timer starts at 50 (ms)
+        spotifyConfig = self.configRun("Spotify")
+        # runs the config runner and grabs the returned config
+        playlistNum = 0
+        # counter for playlists
+        for entry in spotifyConfig.keys():
+        # goes through the entries
+            if entry != "customQueue":
+            # ignores the custom queue
+                playlistNum += 1
+                # adds 1
+
+        if playlistNum == 0:
+        # if there's no playlists stored in the config
+            spotifyPostQueue.put(("Playlist", None, None))
+            # adds a queue item to get the playlists
+
+    ### SHAA Config ###
 
         shaaConfig = self.configRun("SHAA")
         # runs the config runner and grabs the returned config
+        
+        if not disableShaa:
+        # if SHAA isn't disabled
+            if not shaaConfig or not skipConfigWindow:
+            # if the file doesn't exist, needs to be re-configured or the boolean to skip the config is off
+                self.hide()
+                # hides the mainWindow (otherwise appears frozen)
+                shaCfg = subprocess.run([shaaConfigExePath], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                # runs the SHAA configurator (as blocking), continues task once it's done writing config
+                if not shaCfg.returncode == 1:
+                # checks if the return code isn't 1
+                    self.show()
+                    # re-shows itself
+                    self.labelSwap.emit(f"SHAA configuration complete, proceeding...", 0)
+                    # sends the return code
+                    shaaConfig = self.configRun("SHAA")
+                    # re-runs the config read for the SHA addon config
 
-        if shaaConfig is None or not skipConfigWindow:
-        # if the file doesn't exist, needs to be re-configured or the boolean to skip the config is off
-            self.hide()
-            # hides the mainWindow (otherwise appears frozen)
-            shaCfg = subprocess.run([shaaConfigExePath], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            # runs the SHAA configurator (as blocking), continues task once it's done writing config
-            if not shaCfg.returncode == 1:
-            # checks if the return code isn't 1
-                self.show()
-                # re-shows itself
-                self.labelSwap.emit(f"SHAA configuration complete, proceeding...", 0)
-                # sends the return code
-                shaaConfig = self.configRun("SHAA")
-                # re-runs the config read for the SHA addon config
-
-        QTimer.singleShot(nextTimer, self.mainConfigLoad)
+        QTimer.singleShot(250, self.functionConfigLoad)
         # runs the next stage
 
 ### Config Write ###
 
-    def mainConfigWrite(self):
-        """Function that writes the config with changes"""
+    def functionConfigWriter(self):
+        """Function that (re-)writes the functional config with changes"""
         global functionConfig
         # global -> local
 
@@ -2300,10 +2490,10 @@ class DSI_MainWindow(QMainWindow):
 
 ### Config Load ###
     
-    def mainConfigLoad(self):
-        """Function that loads and captures the config options"""
+    def functionConfigLoad(self):
+        """Function that loads and captures the functional config options"""
         global refreshTime, enablePause, pauseStateText, enableUpdates, enableErrors
-        global enableMapping, timestampStyle, startTime, consoleLength, hostData, addressType
+        global enableMapping, timestampStyle, consoleLength, hostData, addressType
         global autoSaveTimer, autoRestart, savePosData
         # global -> local
 
@@ -2338,11 +2528,11 @@ class DSI_MainWindow(QMainWindow):
 
         self.labelSwap.emit("Main configuration loaded, proceeding...", 0)
         # user update
-        QTimer.singleShot(500, self.customConfigLoad)
+        QTimer.singleShot(500, self.visualConfigLoad)
         # runs the next stage
 
-    def customConfigLoad(self):
-        """Function that loads and stores the customisation config options"""
+    def visualConfigLoad(self):
+        """Function that loads and stores the visual customisation options"""
         global smallURL, spotifyURL, songNameSpacerL, songNameSpacerR, preText, postText, enableSong, enableArtist, enableAlbum, albumFallback, picCycleList
         # global -> local
 
@@ -2365,11 +2555,11 @@ class DSI_MainWindow(QMainWindow):
 
         self.labelSwap.emit("Customisation configurations loaded, proceeding...", 0)
         # user update
-        QTimer.singleShot(500, self.finalConfigLoad)
+        QTimer.singleShot(500, self.pictureConfigLoad)
         # runs the next stage
 
-    def finalConfigLoad(self):
-        """Function that loads the last part of the config"""
+    def pictureConfigLoad(self):
+        """Function that loads the picture-related options"""
         global picCycleList, picCycleTime, picCycleType, smallPic, hoverText
         # global -> local
 
@@ -2471,12 +2661,13 @@ class DSI_MainWindow(QMainWindow):
             None
             # does nothing, because those settings are already set above
 
-        QTimer.singleShot(150, self.updateWarning)
+        QTimer.singleShot(150, self.loggingWarning)
         # calls the next stage (warnings regarding missing error logging)
 
 ### Update Prints ###
 
-    def updateWarning(self):
+    def loggingWarning(self):
+        """Function to warn if user-facing logging is disabled"""
         if not enableUpdates:
         # if console printing is disabled in config
             self.labelSwap.emit("Info logging disabled in config", 0)
@@ -2490,20 +2681,21 @@ class DSI_MainWindow(QMainWindow):
 ### Error Prints ###
 
     def errorWarning(self):
+        """Function to warn if user-facing error logging is disabled"""
         if not enableErrors:
         # if error printing is disabled in config
             self.labelSwap.emit("Error logging disabled in config", 0)
             # user update
-            QTimer.singleShot(1000, self.idWriter)
+            QTimer.singleShot(1000, self.discordFileWriter)
             # calls the next stage (id writer)
         else:
-            QTimer.singleShot(50, self.idWriter)
+            QTimer.singleShot(50, self.discordFileWriter)
             # calls the next stage (id writer)
 
 ### Time String ###
 
-    def Time(self):
-        """Function that returns the time formatted"""
+    def timestamper(self):
+        """Function that returns the time, formatted"""
         if timestampStyle == "Uptime":
         # if the config option is set to uptime
             currentTime = int(datetime.now().timestamp())
@@ -2530,7 +2722,7 @@ class DSI_MainWindow(QMainWindow):
         
 ### ID Writer ###
 
-    def idWriter(self):
+    def discordFileWriter(self):
         """Function for writing the discordIDs.json file"""
         # these are things the C++ program uses "statically" (they can't change during operation)
 
@@ -2552,14 +2744,8 @@ class DSI_MainWindow(QMainWindow):
                 self.labelSwap.emit("Updated ID file for Discord...", 0)
             # writes the string to discordIDs.json at program launch
 
-        if not disableShaa:
-        # if SHAA compat isn't disabled
-            QTimer.singleShot(150, self.timeGrabber)
-            # calls the next stage (timeGrabber)
-        else:
-        # if SHAA compat is disabled
-            QTimer.singleShot(1000, self.readyStateReadier)
-            # skips timeGrabber
+        QTimer.singleShot(350, self.readyStateReadier)
+        # moves to ready state
 
 ### Total Time Grabber ###
 
@@ -2644,7 +2830,7 @@ class DSI_MainWindow(QMainWindow):
                     nextTimer += 1500
                     # adds 1.5 seconds to let user read text
 
-            QTimer.singleShot(nextTimer, self.readyStateReadier)
+            QTimer.singleShot(nextTimer, self.configLoadCheck)
             # calls the next stage 
 
 ### Ready State Setter ###
@@ -2692,17 +2878,41 @@ class DSI_MainWindow(QMainWindow):
             # instantiates the configuration window class 
             self.configWindow.hide()
             # hides by default
+
         if self.uriWindow is None:
         # only re-assigns the variable if this is the first time (this can get called after startup)
             self.uriWindow = URIWindow(self)
             # instantiates the URI manipulation window class
             self.uriWindow.hide()
             # hides by default
+
         if self.actionWindow is None:
         # only re-assigns the variable if this is the first time (this can get called after startup)
             self.actionWindow = ActionWindow(self)
             # instantiates the action selection window class
             self.actionWindow.hide()
+            # hides by default
+
+        if self.playlistWindow is None:
+        # only re-assigns the variable if this is the first time (this can get called after startup)
+            self.playlistWindow = PlaylistWindow(self)
+            # instantiates the playlist manipulation window class
+            self.playlistWindow.hide()
+            # hides by default
+
+        if self.queueWindow is None:
+        # only re-assigns the variable if this is the first time (this can get called after startup)
+            self.queueWindow = QueueWindow(self)
+            # instantiates the queue window class
+            self.queueWindow.hide()
+            # hides by default
+
+        if self.debugWindow is None and IsBeta:
+        # only re-assigns the variable if this is the first time (this can get called after startup)
+        # also ensures the window is only created if there's a need (in beta)
+            self.debugWindow = DebugWindow(self)
+            # instantiates the debug window class
+            self.debugWindow.hide()
             # hides by default
 
         self.cycleStatsButton.show()
@@ -2720,7 +2930,6 @@ class DSI_MainWindow(QMainWindow):
 
 
 ### URI Manipulation Window ###
-
 
 class URIFilter(QSortFilterProxyModel):
     """Class to use to filter through tracks/artists/URIs based on search"""
@@ -3008,21 +3217,40 @@ class ActionWindow(QDialog):
         self.mainIcon = iconPath
         # the directory containing the program icon png (built-in)
 
-        self.setMinimumSize(450, 150)
+        self.setFixedSize(450, 300)
         # sets the window size 
         self.setWindowIcon(QIcon(self.mainIcon))
         # the window icon
-        self.setWindowTitle("DSI Actions")
+        self.setWindowTitle("DSI Action Menu")
         # sets title name
 
-        self.actionWindowLayout = QHBoxLayout()
+        self.actionWindowLayout = QVBoxLayout()
         # base layout
         self.setLayout(self.actionWindowLayout)
         # sets the layout
 
-        self.actionWindowLayout.addWidget(parentWindow.currentSongInfoButton)
-        self.actionWindowLayout.addWidget(parentWindow.uriMapConfigureButton)
-        self.actionWindowLayout.addWidget(parentWindow.pauseCPPbutton)
+        self.actionWindowLabel = QLabel("")
+        # label to display information regarding the actions
+        self.actionWindowLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # centers text
+
+        self.awlTop = QHBoxLayout()
+        # top layout
+        self.awlBot = QHBoxLayout()
+        # bottom layout
+
+        self.actionWindowLayout.addWidget(self.actionWindowLabel)
+        # adds the label at the top
+        self.actionWindowLayout.addLayout(self.awlTop)
+        self.actionWindowLayout.addLayout(self.awlBot)
+        # adds the nested layouts
+
+        self.awlTop.addWidget(parentWindow.currentSongInfoButton)
+        self.awlTop.addWidget(parentWindow.uriMapConfigureButton)
+        self.awlTop.addWidget(parentWindow.pauseCPPbutton)
+        self.awlBot.addWidget(parentWindow.playlistWindowButton)
+        self.awlBot.addWidget(parentWindow.queueItemsButton)
+        self.awlBot.addWidget(parentWindow.betaDebugButton)
         # adds all the relevant buttons to the layout
 
 
@@ -3148,16 +3376,831 @@ class ConfigWindow(QDialog):
 
 
 
+### Playlist Window ###
+
+class PlaylistWindow(QMainWindow):
+    """Window class to manipulate current playback -> playlist"""
+    def __init__(self, parentWindow: DSI_MainWindow):
+    # init
+        super().__init__(parent = parentWindow)
+        # init 2
+
+        self.mainIcon = iconPath
+        # the directory containing the program icon png (built-in)
+
+        self.setFixedSize(500, 450)
+        # sets the window size 
+        self.setWindowIcon(QIcon(self.mainIcon))
+        # the window icon
+        self.setWindowTitle("DSI Playlist Tool")
+        # sets title name
+
+        self.playlistList = [spotifyConfig[playlistID] for playlistID in spotifyConfig.keys() if playlistID != "customQueue"]
+        # lists all the playlists stored in the config (excludes the potential customQueue entry)
+        self.playlistList.sort()
+        # sorts the playlist
+
+        self.arrowDirection = "Right"
+        # indicates which direction the track should move in move mode
+    
+    ### Base Layout ###
+
+        self.container = QWidget()
+        # a container to hold elements
+        self.mainLayout = QVBoxLayout()
+        # layout to put elements into
+        self.mainLayout.setSpacing(25)
+        # sets spacing of 25px between elements
+        self.container.setLayout(self.mainLayout)
+        # sets the container to use layout
+        self.setCentralWidget(self.container)
+        # sets the central widget
+
+    ### Task Label ###
+
+        self.playlistTaskLabel = QLabel("")
+        # label to display current task status
+        self.playlistTaskLabel.setFixedSize(350, 75)
+        # makes big
+        self.playlistTaskLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # centers text
+
+        self.mainLayout.addWidget(self.playlistTaskLabel, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to the top of the layout
+
+    ### Left/Right Split Layouts ###
+
+        self.horizontalLayout = QHBoxLayout()
+        # horizontal layout
+        self.mainLayout.addLayout(self.horizontalLayout)
+        # adds to main layout
+
+        self.leftLayout = QVBoxLayout()
+        # left side layout
+        self.rightLayout = QVBoxLayout()
+        # right side layout
+
+        self.horizontalLayout.addLayout(self.leftLayout)
+        self.horizontalLayout.addLayout(self.rightLayout)
+        # adds the sublayouts to the main layout
+
+    ### Dropdowns ###
+
+        self.playlistSelectorLeft = QComboBox()
+        # dropdown menu for the left playlist selection
+        self.playlistSelectorLeft.addItem("-")
+        # adds a none option
+        self.playlistSelectorLeft.addItems(self.playlistList)
+        # adds all the playlist names to the selector
+        self.playlistSelectorLeft.setFixedSize(225, 50)
+        # fixed size
+
+        self.selectedPlaylistLeft = self.playlistSelectorLeft.currentText()
+        # stores the currently selected left playlist
+
+        self.playlistSelectorRight = QComboBox()
+        # dropdown menu for the right playlist selection
+        self.playlistSelectorRight.addItems([playlist for playlist in self.playlistList if playlist != self.selectedPlaylistLeft])
+        # adds all the playlist names to the selector, except for the one selected in left
+        self.playlistSelectorRight.setFixedSize(225, 50)
+        # fixed size
+
+        self.leftLayout.addWidget(self.playlistSelectorLeft, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.rightLayout.addWidget(self.playlistSelectorRight, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to layouts
+
+    ### Remove Buttons ###
+
+        self.removeLeftButton = QPushButton("Remove")
+        # remove button for the left playlist
+        self.removeLeftButton.setToolTip("Remove the currently playing song from the selected playlist above\n"
+                                        "If the track is not present in the playlist, does nothing instead")
+        # tooltip
+        self.removeLeftButton.clicked.connect(lambda: self.removeTrack(self.playlistSelectorLeft.currentText()))
+        # connects clicking to the track getting removed from left playlist
+        self.removeLeftButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.removeRightButton = QPushButton("Remove")
+        # remove button for the right playlist
+        self.removeRightButton.setToolTip("Remove the currently playing song from the selected playlist above\n"
+                                        "If the track is not present in the playlist, does nothing instead")
+        # tooltip
+        self.removeRightButton.clicked.connect(lambda: self.removeTrack(self.playlistSelectorRight.currentText()))
+        # connects clicking to the track getting removed from right playlist
+        self.removeRightButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.leftLayout.addWidget(self.removeLeftButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.rightLayout.addWidget(self.removeRightButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to layouts
+
+    ### Add Buttons ###
+
+        self.addLeftButton = QPushButton("Add")
+        # add button for the left playlist
+        self.addLeftButton.setToolTip("Adds the currently playing song to the selected playlist above\n"
+                                    "Does not check for the song existing already, will add a copy if one is already present")
+        # tooltip
+        self.addLeftButton.clicked.connect(lambda: self.addTrack(self.playlistSelectorLeft.currentText()))
+        # connects clicking to the track getting added to the left playlist
+        self.addLeftButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.addRightButton = QPushButton("Add")
+        # add button for the right playlist
+        self.addRightButton.setToolTip("Adds the currently playing song to the selected playlist above\n"
+                                    "Does not check for the song existing already, will add a copy if one is already present")
+        # tooltip
+        self.addRightButton.clicked.connect(lambda: self.addTrack(self.playlistSelectorRight.currentText()))
+        # connects clicking to the track getting added to the right playlist
+        self.addRightButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.leftLayout.addWidget(self.addLeftButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.rightLayout.addWidget(self.addRightButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to layouts
+
+    ### Move Buttons ###
+
+        self.moveArrowButton = QPushButton("-->")
+        # button to display/change the direction the track will move
+        self.moveArrowButton.setToolTip("Which direction the track will move when pressing move\nRemoves it from the tail-side playlist, adds to the head-side playlist")
+        # tooltip
+        self.moveArrowButton.setFixedSize(125, 50)
+        # fixed size
+        self.moveArrowButton.clicked.connect(self.flipArrow)
+        # connects clicking to the arrow flipping function
+
+        self.moveTrackButton = QPushButton("Move")
+        # button to move the track from one playlist to the other
+        self.moveTrackButton.setToolTip("Move the current track from one playlist and add it to the other\nRequires both playlist selections to be occupied (not '-')")
+        # tooltip
+        self.moveTrackButton.setFixedSize(125, 50)
+        # fixed size
+        self.moveTrackButton.clicked.connect(self.moveTrack)
+        # connects clicking to the track moving function
+
+        self.mainLayout.addWidget(self.moveArrowButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.mainLayout.addWidget(self.moveTrackButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to layout
+
+    ### Remove Function ###
+
+    def removeTrack(self, selection: str, bypass: bool = False) -> None:
+        """Function to remove current track from given playlist"""
+        if selection != "-":
+        # if the selection isn't the empty playlist
+            playlistID = None
+            # starts as None so it can be checked
+            for id, playlist in spotifyConfig.items():
+            # goes through the playlist names and IDs in the config
+                if playlist == selection:
+                # when the right one is found
+                    playlistID = id
+                    # grabs the ID matching that playlist
+
+            if playlistID:
+            # if the ID is found
+                currentValues = {"URI": cppFull.get("URI"), "Track": cppFull.get("Song Name")}
+                # stores the currently active track's values
+                if currentValues.get("URI") and currentValues.get("Track"):
+                # if the URI and track name are stored correctly
+                    postCommand = ("Remove", [currentValues["URI"]], playlistID)
+                    # forms the POST command to use
+
+                    if bypass:
+                    # if the bypass argument is set (chaining, and adding was "successful")
+                        spotifyPostQueue.put(postCommand)
+                        # places the POST command into queue without prompting
+                    else:
+                    # bypass isn't set (to True), prompts
+                        response = QMessageBox.question(self, "Playlist's Track Removal", 
+                            f"Are you sure you want to remove {currentValues["Track"]} from {selection}?",
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                            QMessageBox.StandardButton.Cancel)
+                        # forms a QMessageBox to prompt for the passed argument
+                        if response == QMessageBox.StandardButton.Yes:
+                        # if the return is yes (user pressed Yes)
+                            spotifyPostQueue.put(postCommand)
+                            # places the POST command into queue
+                else:
+                # not stored correctly
+                    self.playlistTaskLabel.setText("No track URI or track name found!")
+                    # user inform
+        else:
+        # empty placeholder playlist
+            self.playlistTaskLabel.setText("No playlist selected for this call!\nSelect a playlist on the button's side and try again")
+            # user inform
+
+    ### Add Function ###
+
+    def addTrack(self, selection: str, chain: bool = False, nextSel: str = None) -> bool:
+        """Function to add current track to given playlist"""
+        if selection != "-":
+        # if the selection isn't the empty playlist
+            playlistID = None
+            # starts as None so it can be checked
+            for id, playlist in spotifyConfig.items():
+            # goes through the playlist names and IDs in the config
+                if playlist == selection:
+                # when the right one is found
+                    playlistID = id
+                    # grabs the ID matching that playlist
+
+            if playlistID:
+            # if the ID is found
+                currentValues = {"URI": cppFull.get("URI"), "Track": cppFull.get("Song Name")}
+                # stores the currently active track's values
+                if currentValues.get("URI") and currentValues.get("Track"):
+                # if the URI and track name are stored correctly
+                    postCommand = ("Add", [currentValues["URI"]], playlistID)
+                    # forms the POST command to use
+
+                    if chain and nextSel:
+                    # if the command is called in "chain" format (add -> remove) and the next selection is defined
+                        response = QMessageBox.question(self, "Playlists' Track Move",
+                            f"Are you sure you want to add {currentValues["Track"]} to {selection} and remove it from {nextSel}?",
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                            QMessageBox.StandardButton.Cancel)
+                        # forms a QMessageBox to prompt for the passed arguments
+                    else:
+                    # not chaining
+                        response = QMessageBox.question(self, "Playlist's Track Addition", 
+                            f"Are you sure you want to add {currentValues["Track"]} to {selection}?",
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                            QMessageBox.StandardButton.Cancel)
+                        # forms a QMessageBox to prompt for the passed argument
+
+                    if response == QMessageBox.StandardButton.Yes:
+                    # if the return is yes (user pressed Yes)
+                        spotifyPostQueue.put(postCommand)
+                        # places the POST command into queue
+                        return True
+                        # True return to allow skipping remove prompt
+                    else:
+                    # not yes (close/cancel)
+                        return False
+                        # False, cancels and doesn't call removal
+                else:
+                # not stored correctly
+                    self.playlistTaskLabel.setText("No track URI or track name found!")
+                    # user inform
+                    return False
+                    # False, cancels and doesn't call removal
+        else:
+        # empty placeholder playlist
+            self.playlistTaskLabel.setText("No playlist selected for this call!\nSelect a playlist on the button's side and try again")
+            # user inform
+            return False
+            # False, cancels and doesn't call removal
+    
+    def moveTrack(self) -> None:
+        """Function to move current track from one playlist to another"""
+        selectionLeft = self.playlistSelectorLeft.currentText()
+        # gets the left side playlist selection
+        selectionRight = self.playlistSelectorRight.currentText()
+        # gets the right side playlist selection
+
+        if selectionLeft == "-" or selectionRight == "-":
+        # if either of the selections are set to the None option
+            self.playlistTaskLabel.setText("Moving a track requires both playlists to be selected!")
+            # user inform
+        elif selectionLeft == selectionRight:
+        # if the two selections are the same
+            self.playlistTaskLabel.setText("Can't move a track inside one playlist!\nPlease select two different playlists")
+            # user inform
+        else:
+        # both are set
+            if self.arrowDirection == "Left":
+            # L <-- R
+                contBool = self.addTrack(selectionLeft, True, selectionRight)
+                # adds the track to the left side playlist
+                if contBool:
+                # if the return is True -> continues the move
+                    self.removeTrack(selectionRight, True)
+                    # removes the track from the right side playlist
+            else:
+            # L --> R
+                contBool = self.addTrack(selectionRight, True, selectionLeft)
+                # adds the track to the right side playlist
+                if contBool:
+                # if the return is True -> continues the move
+                    self.removeTrack(selectionLeft, True)
+                    # removes the track from the left side playlist
+
+    def flipArrow(self) -> None:
+        """Function to flip the arrow's direction both visually and internally"""
+        if self.arrowDirection == "Left":
+        # if the direction is Left
+            self.arrowDirection = "Right"
+            # flips to right (L --> R)
+            self.moveArrowButton.setText("-->")
+            # sets the arrow visual to match
+        else:
+        # direction is Right
+            self.arrowDirection = "Left"
+            # flips to left (L <-- R)
+            self.moveArrowButton.setText("<--")
+            # sets the arrow visual to match
+
+
+
+### Rich QPushButton Class ###
+
+class RichPushButton(QPushButton):
+    """Class to support checking buttons being pressed with either mouse button for different actions"""
+    def __init__(self, text: str, func: Callable[[str], None], parent = None):
+    # init
+        super().__init__(text, parent)
+        # init 2
+        self.parentFunction = func
+        # stores a reference to the parent's function to be called with
+
+    def mousePressEvent(self, event: QMouseEvent):
+        """The event catcher, checks what button was pressed"""
+        if event.button() == Qt.MouseButton.LeftButton:
+        # if the button responsible for the event is the left button (left-click)
+            self.parentFunction("Left")
+            # calls the passed parent function with left argument
+
+        elif event.button() == Qt.MouseButton.RightButton:
+        # if the button responsible for the event is the right button (right-click)
+            self.parentFunction("Right")
+            # calls the passed parent function with right argument
+
+        elif event.button() == Qt.MouseButton.MiddleButton:
+        # if the button responsible for the event is the middle button (MMB)
+            self.parentFunction("Middle")
+            # calls the passed parent function with middle argument
+
+        super().mousePressEvent(event)
+        # acts on the event
+
+
+
+### Queue Window ###
+
+class QueueWindow(QMainWindow):
+    """Window class to add tracks to queue"""
+    def __init__(self, parentWindow: DSI_MainWindow):
+    # init
+        super().__init__(parent = parentWindow)
+        # init 2
+
+        self.mainIcon = iconPath
+        # the directory containing the program icon png (built-in)
+
+        self.setFixedSize(400, 600)
+        # sets the window size 
+        self.setWindowIcon(QIcon(self.mainIcon))
+        # the window icon
+        self.setWindowTitle("DSI Queue Tool")
+        # sets title name
+
+        self.queueValidator = QIntValidator(1, 50)
+        # validator to use to enforce a set queue range (1-50)
+        self.customQueue = int(spotifyConfig.get("customQueue", 10))
+        # number of tracks to queue with the custom button, user-configurable
+
+        self.randomList = []
+        # empty list of random URIs
+    
+    ### Buttons ###
+
+        self.container = QWidget()
+        # a container to hold elements
+        self.mainLayout = QVBoxLayout()
+        # layout to put elements into
+        self.mainLayout.setSpacing(25)
+        # sets spacing of 25px between elements
+        self.container.setLayout(self.mainLayout)
+        # sets the container to use layout
+        self.setCentralWidget(self.container)
+        # sets the central widget
+
+        uriNum = len(maplessURIs)
+        # grabs the length of the unmapped URIs map
+        self.queueOptionDisplay = QLabel(f"Available number of tracks to queue:\n{uriNum:,.0f}")
+        # label to display how many tracks are available to queue
+        self.queueOptionDisplay.setToolTip("The total number of tracks stored in the unmapped URI dictionary\n"
+                                           "May be visually slightly off, especially when DSI has been up for a long time\n"
+                                           "The actual number is used in real-time, so no tracks are missed :)")
+        # tooltip
+        self.queueOptionDisplay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # centers the text
+        self.queueOptionDisplay.setFixedSize(350, 75)
+        # fixed size
+
+        self.mainLayout.addWidget(self.queueOptionDisplay, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to layout
+
+    ### Queue Main Details ###
+
+        self.queueTaskLabel = QLabel("")
+        # label to display the current operation status
+        self.queueTaskLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # centers the text
+        self.queueTaskLabel.setFixedSize(350, 75)
+        # fixed size
+
+        self.queueNumberLine = QLineEdit()
+        # line to select number of items to queue
+        self.queueNumberLine.setValidator(self.queueValidator)
+        # uses the 1-50 number validator (actually a 0-99, but gets checked during send)
+        self.queueNumberLine.setToolTip("Enter a number between 1-50 then press the 'Queue' button to queue a corresponding number of tracks")
+        # tooltip
+        self.queueNumberLine.setPlaceholderText("Enter # of tracks to queue: 1-50")
+        # placeholder text
+        self.queueNumberLine.setFixedSize(350, 50)
+        # fixed size
+
+        self.mainLayout.addWidget(self.queueTaskLabel, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.mainLayout.addWidget(self.queueNumberLine, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to layout
+
+    ### Queue Length Quick-Select ###
+
+        self.queueSubButtonLayout = QHBoxLayout()
+        # layout to horizontally set max and custom buttons
+
+        self.queueMaxButton = QPushButton("Max")
+        # max queue len button
+        self.queueMaxButton.setToolTip("Replaces the queue selection with the maximum: 50")
+        # tooltip
+        self.queueMaxButton.clicked.connect(lambda: self.queueNumberLine.setText("50"))
+        # sets the text to match the max queue length
+        self.queueMaxButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.queueCustomButton = RichPushButton("Custom", self.saveQueueCustom, self)
+        # custom queue len button
+        self.queueCustomButton.setToolTip(f"Replaces the queue selection with the custom number: {self.customQueue}\nRight-click to change the number")
+        # tooltip
+        self.queueCustomButton.clicked.connect(self.saveQueueCustom)
+        # connects the click to the custom button function
+        self.queueCustomButton.setFixedSize(125, 50)
+        # fixed size
+        
+        self.queueSubButtonLayout.addWidget(self.queueMaxButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.queueSubButtonLayout.addWidget(self.queueCustomButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.mainLayout.addLayout(self.queueSubButtonLayout)
+        # adds to layout
+
+    ### Queue Style ###
+
+        self.queueStyleButtonLayout = QHBoxLayout()
+        # layout to horizontally set the queue style (random vs recent vs favorites)
+        
+        self.queueStyleRandomButton = QCheckBox("Random")
+        # random queue button
+        self.queueStyleRandomButton.setToolTip("Queues tracks from the list of URIs")
+        # tooltip
+        self.queueStyleRandomButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.queueStyleRecentButton = QCheckBox("Recent")
+        # recent queue button
+        self.queueStyleRecentButton.setToolTip("Queues tracks from the recently played list\nCurrent length: 0")
+        # tooltip
+        self.queueStyleRecentButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.queueStyleFavButton = QCheckBox("Favorites")
+        # favorite queue button
+        self.queueStyleFavButton.setToolTip("Queues tracks from the favorites list\nCurrent length: 0")
+        # tooltip
+        self.queueStyleFavButton.setFixedSize(125, 50)
+        # fixed size
+
+        self.queueStyleGroup = QButtonGroup(self)
+        # makes a button group (to automatically deactivate each other)
+        self.queueStyleGroup.addButton(self.queueStyleRandomButton)
+        self.queueStyleGroup.addButton(self.queueStyleRecentButton)
+        self.queueStyleGroup.addButton(self.queueStyleFavButton)
+        # adds all relevant buttons to the group
+        self.queueStyleGroup.setExclusive(True)
+        # makes exclusive (only one can be active at a time)
+        self.queueStyleRandomButton.setChecked(True)
+        # defaults to random queue mode
+
+        self.queueStyleButtonLayout.addWidget(self.queueStyleRandomButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.queueStyleButtonLayout.addWidget(self.queueStyleRecentButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.queueStyleButtonLayout.addWidget(self.queueStyleFavButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.mainLayout.addLayout(self.queueStyleButtonLayout)
+        # adds to layout
+
+    ### Queue ###
+
+        self.queueButton = QPushButton("Queue")
+        # button to call the queue function
+        self.queueButton.setToolTip("Use the currently selected values and queue tracks")
+        # tooltip
+        self.queueButton.clicked.connect(self.queuePrerequisite)
+        # conencts clicking to the prerequisite function call
+        self.queueButton.setFixedSize(175, 75)
+        # fixed size
+
+        self.mainLayout.addWidget(self.queueButton, alignment=Qt.AlignmentFlag.AlignCenter)
+        # adds to layout
+
+    ### Startup ###
+
+        QTimer.singleShot(100, self.blacklistReload)
+        # 'reloads' the blacklist when done loading
+
+    ### Functions ###
+    
+    def queuePrerequisite(self):
+        """Function to determine the queue method and validate"""
+        if self.queueStyleGroup.checkedButton() is None:
+        # if none of the style buttons are checked
+            self.queueTaskLabel.setText("Please select a queue method!\nOptions: Random, Recent, Favorites")
+            # user inform
+            return
+            # stop
+
+        if self.queueStyleRandomButton.isChecked():
+        # random queue selection
+            self.queueCountValidate("Random")
+            # calls the queue validation function to double-check all details before calling random queue method
+        
+        elif self.queueStyleRecentButton.isChecked():
+        # recent queue selection
+            self.queueCountValidate("Recent")
+            # calls the queue validation function to double-check all details before calling recent queue method
+
+        elif self.queueStyleFavButton.isChecked():
+        # favorite queue selection
+            self.queueCountValidate("Favorite")
+            # calls the queue validation function to double-check all details before calling random queue method
+
+    def queueItems(self, queueList: list[str]):
+        """Function to queue the given items"""
+        queueCommand = ("Queue", queueList, None)
+        # forms the command as a tuple of 3 items
+        self.queueTaskLabel.setText(f"Queueing {len(queueList)} tracks")
+        # user inform
+        spotifyPostQueue.put(queueCommand)
+        # places the command into the POST queue
+
+    def blacklistReload(self):
+        """Function to reload the blacklist details (called after blacklist loads)"""
+        self.randomList.clear()
+        # clears the list before appending
+        for uri in maplessURIs.keys():
+        # goes through the unmapped URI dict
+            if uri in blacklist:
+            # if the URI is present in the blacklist
+                if blacklist[uri].get("status") == "blacklisted":
+                # if the status is blacklisted
+                    continue
+                    # skips
+            self.randomList.append(uri)
+            # adds the URI to the list if it doesn't hit the blacklist continue
+
+    def refreshAndShow(self):
+        """Function to refresh the details (queue stats), then display the window"""
+        uriNum = len(maplessURIs)
+        # grabs the length of the unmapped URIs map
+        self.queueOptionDisplay.setText(f"Available number of tracks to queue:\n{uriNum:,.0f}")
+        # label to display how many tracks are available to queue
+
+        self.queueStyleRecentButton.setToolTip(f"Queues tracks from the recently played list\nCurrent length: {len(recentTracks)}")
+        # updates the recent tooltip
+
+        favoriteList = []
+        # empty list to start
+        for uri, iDict in blacklist.items():
+        # goes through the blacklist (also stores favorites)
+            if iDict.get("status") == "starred":
+            # if the URI's dictionary status equals starred (favorited)
+                favoriteList.append(uri)
+                # adds the URI to the list to be queued
+
+        self.queueStyleFavButton.setToolTip(f"Queues tracks from the favorites list\nCurrent length: {len(favoriteList)}")
+        # updates the favorite tooltip
+
+        self.show()
+        # displays the window (may be called from parent)
+
+    def saveQueueCustom(self, button: str):
+        """Function to modify the Spotify configuration dictionary to add/change the custom queue length button"""
+        global spotifyConfig
+        # global -> local
+        
+        if button == "Left":
+        # if the left button was pressed
+            self.queueNumberLine.setText(f"{self.customQueue}")
+            # sets the text (acts as a standard button)
+
+        elif button == "Right":
+        # if the right click was pressed
+            customValue, ok = QInputDialog.getText(self, "Custom Queue Length Preset", "Enter a number (1-50) to use as a custom preset")
+            # forms a QInputDialog to prompt for the passed argument
+            if ok and customValue.strip():
+            # if the return is ok (user pressed OK) and the value isn't empty
+                try:
+                # try, may kaboom
+                    customInput = int(customValue)
+                    # converts to integer
+                except:
+                # kaboom
+                    self.queueTaskLabel.setText("Failed to convert the given number!\nEnsure you use only numbers")
+                    # user inform
+                    return
+                    # stops
+
+                if not 50 >= customInput >= 1:
+                # if the selected value doesn't fall in between the validated range
+                    self.queueTaskLabel.setText("Given number is out of range!\nEnsure the value is between 1 and 50 (inclusive)")
+                    # user inform
+                    return
+                    # stops
+
+                self.customQueue = customInput
+                # stores the user input to self
+                spotifyConfig["customQueue"] = self.customQueue
+                # stores the custom queue length passed
+                self.queueTaskLabel.setText(f"Set the custom queue button to use:\n{self.customQueue}")
+                # user inform
+                self.queueCustomButton.setToolTip(f"Replaces the queue selection with the custom number: {self.customQueue}")
+                # updates the tooltip
+
+    def queueCountValidate(self, next: str):
+        """Function to check the queue number, then display warning or proceed"""
+        try:
+        # tries, may kaboom
+            queueCount = int(self.queueNumberLine.text())
+            # grabs the queue count from the selection line (converts to integer)
+        except:
+        # kaboom
+            queueCount = 10
+            # defaults to default size of 10
+
+        if queueCount < 1:
+        # if the count is somehow less than 1
+            self.queueTaskLabel.setText("Cannot queue a non-positive number of tracks!\nReset to default: 10")
+            # user inform
+            self.queueNumberLine.setText("10")
+            # sets the text to 10
+            return
+            # stops
+        if queueCount > 50:
+        # if the count is more than 50
+            self.queueTaskLabel.setText("Queue sizes above 50 are not supported!\nReset to max: 50")
+            # user inform
+            self.queueNumberLine.setText("50")
+            # sets the text to 50
+            return
+            # stops
+
+        if next == "Random":
+        # queue random tracks
+            self.queueRandom(queueCount)
+            # calls the random selector
+
+        elif next == "Recent":
+        # queue recent tracks
+            self.queueRecent(queueCount)
+            # calls the recent selector
+        
+        elif next == "Favorite":
+        # queue favorite tracks
+            self.queueFavorites(queueCount)
+            # calls the favorite selector
+
+    def queueRandom(self, queueCount: int):
+        """Function to queue a set number of randomly-selected tracks"""
+
+        randomList = random.choices(self.randomList, k = queueCount)
+        # grabs the requested number of URIs from the pre-formed list of URIs
+
+        if len(randomList) > 0:
+        # if there's anything to queue
+            self.queueItems(randomList)
+            # calls the actual queue function with the formed list
+        else:
+        # nothing to queue
+            self.queueTaskLabel.setText("No stored tracks to queue!")
+            # user inform
+
+    def queueRecent(self, queueCount: int):
+        """Function to queue a set number of recently played tracks"""
+        leftLimit = (50 - queueCount)
+        # gets the left side limit (eg. 50 - 23 = 27 -> starts at the 27th element)
+        if len(recentTracks) >= queueCount:
+        # if there's enough tracks to queue
+            recentList = list(recentTracks)[leftLimit:-1]
+            # grabs the requested number of URIs from the deque of recents (limit -> latest)
+        else:
+        # not enough
+            recentList = list(recentTracks)
+            # uses the full list instead
+
+        if len(recentList) > 0:
+        # if there's anything to queue
+            self.queueItems(recentList)
+            # calls the actual queue function with the formed list
+        else:
+        # nothing to queue
+            self.queueTaskLabel.setText("No recent tracks to queue!")
+            # user inform
+ 
+    def queueFavorites(self, queueCount: int):
+        """Function to queue a set number of favorited tracks"""
+        favoriteList = []
+        # empty list to start
+        for uri, iDict in blacklist.items():
+        # goes through the blacklist (also stores favorites)
+            if iDict.get("status") == "starred":
+            # if the URI's dictionary status equals starred (favorited)
+                favoriteList.append(uri)
+                # adds the URI to the list to be queued
+
+        if len(favoriteList) > queueCount:
+        # if the length matches (or somehow exceeds) the requested count
+            favoriteList = random.choices(favoriteList, k = queueCount)
+            # selects the requested number of items from the list
+
+        if len(favoriteList) > 0:
+        # if there's anything to queue
+            self.queueItems(favoriteList)
+            # calls the actual queue function with the formed list
+        else:
+        # nothing to queue
+            self.queueTaskLabel.setText("No favorite tracks to queue!")
+            # user inform
+
+
+
+### Debug Window ###
+
+class DebugWindow(QMainWindow):
+    """Window class to debug the program mid-operation"""
+    def __init__(self, parentWindow: DSI_MainWindow):
+    # init
+        super().__init__(parent = parentWindow)
+        # init 2
+
+        self.mainIcon = iconPath
+        # the directory containing the program icon png (built-in)
+
+        self.setMinimumSize(450, 150)
+        # sets the window size 
+        self.setWindowIcon(QIcon(self.mainIcon))
+        # the window icon
+        self.setWindowTitle("DSI Configuration")
+        # sets title name
+
+        self.activeConfig = None
+        # stores the currently active configuration window
+    
+    ### Buttons ###
+
+        self.container = QWidget()
+        # a container to hold elements
+        self.mainLayout = QHBoxLayout()
+        # layout to put elements into
+        self.mainLayout.setSpacing(25)
+        # sets spacing of 25px between elements
+        self.container.setLayout(self.mainLayout)
+        # sets the container to use layout
+        self.setCentralWidget(self.container)
+        # sets the central widget
+
+        self.forceRestart = QPushButton("Force Restart")
+        # button to restart forcibly (imitate Spotify API error)
+        self.forceRestart.clicked.connect(lambda: mainWin.saveSignal.emit("Restart"))
+        # sends a signal to restart (prep)
+        self.forceRestart.setFixedSize(125, 50)
+        # fixed size
+
+        self.dumpCurrentInfo = QPushButton("Dump Current Info")
+        # button to dump the current info global variable details to console
+        self.dumpCurrentInfo.clicked.connect(lambda: print(currentInfo))
+        # simply drops the full current info dict to console print
+        self.dumpCurrentInfo.setFixedSize(125, 50)
+        # fixed size
+
+        self.mainLayout.addWidget(self.forceRestart)
+        self.mainLayout.addWidget(self.dumpCurrentInfo)
+        # adds buttons to layout
+
+
+
 ### Global Objects ###
 
 pictureQueue = queue.Queue()
-"""An empty queue for pictures from picCycler to get sent to"""
+"""A queue for pictures from picCycler to get sent to"""
 songEvent = threading.Event()
-"""An empty threading event list for song"""
+"""A threading event for the song function"""
 picEvent = threading.Event()
-"""An empty threading event list for picturecycler """
+"""A threading event for the picturecycler function"""
 spotifyLock = threading.Lock()
-"""A locking method to prevent redundant API calls (or 2 calls at once)"""
+"""A locking method to prevent simultaneous API calls"""
+spotifyPostQueue = queue.Queue()
+"""A queue to place Spotify API POST calls to, format of: (Command, URIs, PlaylistID)"""
 
 authorisation = None
 """The argument for auth_manager, containing the variables from config + scope of data request"""
@@ -3166,18 +4209,18 @@ main = None
 
 
 
-def eventer():
-    """Function that reassigns the required global objects"""
+def spotifyAuthForm():
+    """Function that reassigns the required global variables for Spotify authorisation"""
     global authorisation, main
     # grabs the global variables for the spotify auth
 
     authorisation = SpotifyOAuth(
-        scope = "user-read-playback-state", 
+        scope = ["user-read-playback-state", "user-modify-playback-state", "playlist-modify-private", "playlist-modify-public"], 
         client_id = spotifyClientID, 
         client_secret = spotifyClientSecret, 
         redirect_uri = spotifyRedirect,
         cache_path = spCache
-        )
+    )
     # this assignment can only be made *after* the client UI window runs (because that handles the config -> global var)
 
     main = spotipy.Spotify(auth_manager = authorisation)
@@ -3187,14 +4230,14 @@ def eventer():
 
 ### Spotify Data Grabber Function ###
 
-def authPlayback() -> dict | None:
+def spotifyGrabber() -> dict | None:
     """Function to more "safely" handle Spotify API requests and errors"""
     
     global main
     # takes the global variable for the OAuth
 
-    with spotifyLock:
-    # uses a threading lock, to prevent multiple requests at once (shouldn't really happen, but prevents double-access bugs/crashes)
+    if spotifyLock.acquire(blocking = False):
+    # uses a threading lock, to prevent multiple requests at once
 
         tokenRefresh = False
         # a boolean to determine whether to print the token refresh or reconnect text (gets reset for every request)
@@ -3221,10 +4264,11 @@ def authPlayback() -> dict | None:
                     # prints user update with more specific info
                     mainWin.iconChanger("Spotify", "Green", "Icon")
                     # ensures the icon is green
-
+            
+                spotifyLock.release()
+                # releases the lock
                 return success
                 # sends back the successfully found dictionary to the calling function (should only be looper)
-                
 
             except Exception as error:
             # if it fails to acquire a Spotify playback package
@@ -3266,7 +4310,7 @@ def authPlayback() -> dict | None:
                     # gets the retry cooldown timer (or 5, if none is found)
                     if enableErrors:
                     # if error-printing is enabled
-                        mainWin.labelSwap.emit(f"This application is being rate limited by Spotify.\nRetrying in {retryTimer} ({attempt+1}/3)", 2)
+                        mainWin.labelSwap.emit(f"This application is being rate limited by Spotify\nRetrying in {retryTimer} ({attempt+1}/3)", 2)
                         # user inform that should include a timer (sometimes it's weird, negative or doesn't exist)
                     time.sleep(int(retryTimer))
                     # sleeps for the duration of retryTimer (+3s due to global cooldown)
@@ -3326,29 +4370,191 @@ def authPlayback() -> dict | None:
                 time.sleep(3)
                 # waits 3 seconds to give it some time
 
+        spotifyLock.release()
+        # releases the lock, allowing another thread to access it
 
+    else:
+    # couldn't acquire lock
+        return {"blocked": True}
+        # returns a tiny dictionary to indicate the request was blocked by the lock
+
+
+
+### Spotify API Poster ###
+
+def spotifyPusher(command: str, sURI: list[str] = None, playlistID: str = None):
+    """Function to push Spotify API commands"""
+
+    if spotifyLock.acquire():
+    # uses the thread lock to prevent it from accessing the API while this is reconnecting
+        try:
+        # try, may kaboom
+            if command == "Queue":
+            # queue request and the URI argument is passed
+                successCounter = 0
+                # how many songs were successfully queued
+                for track in sURI:
+                # goes through every URI in the list of URIs
+                    success = main.add_to_queue(uri = track)
+                    # queues the tracks
+                    if success and success.get("error"):
+                    # if there is a return (not a good thing, successful queue has an empty response) and the error header is defined
+                        mainWin.labelSwap.emit(f"Failed to queue item(s), error: {success.get("error", {}).get("message")}", 3)
+                        # user inform
+                        spotifyLock.release()
+                        # releases the lock
+                        return
+                        # immediate stop
+                    else:
+                    # no return (successful)
+                        successCounter += 1
+                        # adds one to the counter
+                    time.sleep(0.25)
+                    # waits .25 seconds per track (12.5 second execution max, for 50 tracks)
+                mainWin.labelSwap.emit(f"Queued {successCounter} tracks!", 3)
+                # user inform
+            
+            elif command == "Add":
+            # add (to playlist) request
+                success = main.playlist_add_items(playlist_id = playlistID, items = sURI)
+                # adds given track to given playlist
+                if success:
+                # if there is a return
+                    if success.get("error") is not None:
+                    # if there's an error header
+                        mainWin.labelSwap.emit(f"Failed to add item(s), error: {success.get("error", {}).get("message")}", 3)
+                        # user inform
+                    elif success.get("snapshot_id"):
+                    # if there's a "snapshot ID" (indicates success)
+                        mainWin.labelSwap.emit("Added track to playlist!", 3)
+                        # user inform
+
+            elif command == "Remove":
+            # remove (from playlist) request
+                success = main.playlist_remove_all_occurrences_of_items(playlist_id = playlistID, items = sURI)
+                # removes all the matching URIs from given playlist
+                if success:
+                # if there is a return
+                    if success.get("error") is not None:
+                    # if there's an error header
+                        mainWin.labelSwap.emit(f"Failed to remove item(s), error: {success.get("error", {}).get("message")}", 3)
+                        # user inform
+                    elif success.get("snapshot_id"):
+                    # if there's a "snapshot ID" (indicates success)
+                        mainWin.labelSwap.emit("Removed track from playlist!", 3)
+                        # user inform
+
+            elif command == "Playlist":
+            # get playlist(s) request
+                spotifyPlaylistInfo()
+                # calls the dedicated function from within the thread
+
+        except spotipy.exceptions.SpotifyException as spEx:
+        # catches any Spotify-related error (400, 401, 500...)
+            if spEx.http_status == 400 or spEx.http_status == 404:
+            # 400 means invalid request, 404 is missing item
+                postText = "invalid request"
+                # sets the post-error text
+            elif spEx.http_status == 401 or spEx.http_status == 403 or spEx.http_status == 429:
+            # 401 is permission denied, 403 is auth fail, 429 is rate limit, but in the same vein
+                postText = "permission denied"
+                # sets the post-error text
+            elif spEx.http_status == 500 or spEx.http_status == 501:
+            # 500 is internal error, 501 is also internal error-esque
+                postText = "Spotify error"
+                # sets the post-error text
+            else:
+            # any other error header or none defined
+                postText = "communication error"
+                # generic error
+
+            mainWin.labelSwap.emit(f"Failed to execute {command}; {postText}", 3)
+            # user inform
+
+        except Exception as ex:
+        # any other error
+            mainWin.labelSwap.emit(f"Failed to execute {command} due to error: {ex}", 3)
+            # user inform
+
+    spotifyLock.release()
+    # releases the lock
+
+
+
+### Spotify Playlist Info ###
+
+def spotifyPlaylistInfo():
+    """Function to grab current user's playlist data"""
+    global spotifyConfig
+    # global -> local
+
+    success = main.current_user_playlists()
+    # grabs all the user's playlists
+
+    if success and success.get("error") is None:
+    # if there's a return packet and it's not an error
+        playlistData = success.get("items", [])
+        # grabs the nested items entry (list of playlist info)
+        if len(playlistData) > 0:
+        # if there's more than 0 playlists
+            for playlist in playlistData:
+            # goes through each playlist in the returned list
+                if playlist.get("name") and playlist.get("id"):
+                # if both the name and ID for the playlist can be grabbed
+                    spotifyConfig[playlist.get("id")] = playlist.get("name")
+                    # stores the playlist by its ID -> name in the 'config' dict (name-matching is allowed on Spotify, must save by ID)
+            mainWin.labelSwap.emit(f"Successfully stored playlist data!", 3)
+            # user inform
+    elif success.get("error"):
+    # if the error header isn't empty
+        mainWin.labelSwap.emit(f"Failed to grab playlist data! Error: {success.get("error", {}).get("message", "unknown")}", 3)
+        # user inform
+    else:
+    # no return
+        mainWin.labelSwap.emit(f"Failed to grab playlist data!", 3)
+        # user inform
+
+
+
+### Spotify Re-Auth ###
 
 def spotifyLogin():
     """Function to (re)connect to a Spotify account"""
     global authorisation, main
     # global -> local
 
-    with spotifyLock:
-    # uses the thread lock to prevent it from accessing the API while this is reconnecting
+    if os.path.exists(spCache):
+    # if there's a spotify token cache file
+        os.remove(spCache)
+        # deletes it
 
-        if os.path.exists(spCache):
-        # if there's a spotify token cache file
-            os.remove(spCache)
-            # deletes it
-
-        time.sleep(5)
-        # waits a short amount of time
-        eventer()
-        # calls the eventer to re-create a spotipy instance (to ideally remove old, cached credentials from use)
+    time.sleep(5)
+    # waits a short amount of time
+    spotifyAuthForm()
+    # calls the eventer to re-create a spotipy instance (to ideally remove old, cached credentials from use)
 
 
 
-### SHA(A) Check ### 
+### Spotify Push Thread ###
+
+def spotifyPostLooper():
+    """Function to poll the Spotify POST queue on a loop"""
+    while True:
+    # while program is up
+        postCall = spotifyPostQueue.get(block = True)
+        # gets the next call from the queue, waits for something to be entered
+        command, spURI, playlist = postCall
+        # splits the postCall tuple into its command and arguments
+        if playlist:
+        # if the playlist is defined (can be None)
+            playlist = f"spotify:playlist:{playlist}"
+            # forms the actual URI for a playlist
+        spotifyPusher(command, spURI, playlist)
+        # calls the POST method with the arguments
+
+
+
+### URI / SHAA File Read -> Load ### 
 
 def URIFileReader(file: str):
     """Function that reads and stores variables related to SHAA / URI functionality"""
@@ -3377,7 +4583,7 @@ def URIFileReader(file: str):
 
                 if isinstance(newURIs, list):
                 # if the file still contains a list format (old system)
-                    mainWin.labelSwap.emit(f"Converting URI list to new format...", 1)
+                    mainWin.labelSwap.emit(f"Converting URI list to >v0.11 format...", 1)
                     # user inform
                     tempMaplessList = newURIs.copy()
                     # reassigns to a temp variable
@@ -3550,6 +4756,22 @@ def whitelistManager(action: str) -> list | None:
     # if the action is to list
         return favoriteList
         # simply returns the list
+
+
+
+### Debug Map Loader ###
+
+def debugMapLoader():
+    """Function that loads the debug map from file in beta mode"""
+    global debugMap
+    # global -> local
+
+    if os.path.isfile(debugMapPath):
+    # if the file exists
+        with open(debugMapPath, "r", encoding="utf-8") as dbgMap:
+        # opens the debug map file
+            debugMap = dict(json.load(dbgMap))
+            # loads to file
 
 
 
@@ -3794,7 +5016,7 @@ def runCpp(event):
                 # if the line contains "API asset" (means RPC failed because of Discord's API refusing to set the assets)
                     mainWin.iconChanger("Discord", "Red", "Icon")
                     # ensures the API icon is now red
-                    mainWin.labelSwap.emit(f"Can't update Discord RPC due to Discord API errors, please manually exit and restart DSI\nYou'll likely be prompted to re-authorise Discord", 3)
+                    mainWin.labelSwap.emit(f"Can't update Discord RPC due to Discord API errors, please press the 'Discord API' button to restart\nYou'll likely be prompted to re-authorise Discord", 3)
                     # sends a user log to inform user
 
                 elif "failed" in line.lower():
@@ -3826,17 +5048,20 @@ def cppPackets(packet: dict):
 
 
 
-### Song Data File Field Selection/Creation ###
+### Song Dictionary Field Selection/Creation ###
 
-def song(pictureQueue: queue.Queue, event):
+def songParser(pictureQueue: queue.Queue):
     """The function that handles all song data gathering and parsing"""
     global maplessURIs, cppLargeImage, uriMap, pauseStart, deviceName, volumeLevel
     global trackCounter, oldCount, cycleCount, blacklistInfo, hoverText, smallURL, timePlayed, csName, csArtistName, cppFull
-    global csSongName, csArtistURL, csAlbumName, csAlbumURL, csPlaylistURL
+    global csSongName, csArtistURL, csAlbumName, csAlbumURL, csPlaylistURL, recentTracks, debugMap
     # global -> local
 
     mainWin.blacklistTag.emit("Init", "", "")
     # sends an empty signal to initialise (shows the manage button and song name)
+
+    time.sleep(5)
+    # waits 5 seconds to allow Looper to grab the first packet
 
     while not songThreadEvent.is_set():
     # while the event isn't set, keeps looping
@@ -3853,6 +5078,10 @@ def song(pictureQueue: queue.Queue, event):
         csFull: dict = currentInfo
         # gets a huge dictionary containing all the information about current song
         # "cs" in the variables just stands for CurrentSong, which, while descriptive, made the later variables insanely long
+        csURI = None
+        # initialises the URI variable (may get called when the dictionary isn't valid)
+        csPlaylistName = "A playlist"
+        # initialises the playlist variable (may be empty, better to store a placeholder than cause a crash)
 
         if not csFull or not csFull.get("item"):
         # if the dictionary doesn't exist or can't be called
@@ -3866,6 +5095,7 @@ def song(pictureQueue: queue.Queue, event):
                 "Album": cppFull.get("Album", "An artist"),
                 "Album Name": cppFull.get("Album Name", "An album"),
                 "Album URL": cppFull.get("Album URL", "An album"),
+                "Playlist Name": cppFull.get("Playlist Name", "No playlist"),
                 "Playlist URL": cppFull.get("Playlist URL", "No playlist"),
                 "Spotify Image": cppFull.get("Spotify Image", "https://i.imgur.com/FeUsGIz.png"),
                 "State": cppFull.get("State", "Discord Spotify Integration"),
@@ -3882,6 +5112,9 @@ def song(pictureQueue: queue.Queue, event):
                 "Track ID": cppFull.get("Track ID", trackCounter),
                 "URI": cppFull.get("URI", "N/A"),
                 "Mapped URI": cppFull.get("Mapped URI", "N/A"),
+                "Shuffle": cppFull.get("Shuffle", False),
+                "Repeat": cppFull.get("Repeat", "off"),
+                "Volume": cppFull.get("Volume", 0),
                 "Playcount": cppFull.get("Playcount", "N/A"),
                 "Playtime": cppFull.get("Playtime", "N/A"),
                 "SHAA": cppFull.get("SHAA", not(disableShaa)),
@@ -3899,8 +5132,14 @@ def song(pictureQueue: queue.Queue, event):
             # gets a list of device information
             deviceName = csDevice.get("name")
             # gets the name of the playing device
-            volumeLevel = csDevice.get("volume_percent")
-            # gets the volume level of the spotify instance
+            try:
+            # converting anything to int is dangerous
+                volumeLevel = int(csDevice.get("volume_percent", 0))
+                # gets the volume level of the spotify instance
+            except:
+            # if it fails to convert
+                volumeLevel = 0
+                # defaults to 0
 
             csName = str(csItem.get("name"))
             # stores the name of the song
@@ -3997,6 +5236,11 @@ def song(pictureQueue: queue.Queue, event):
             csUnixEnd = (csUnixStart + csLength)
             # stores the end time of the song (by adding up the start + duration)
 
+            shuffleState = bool(csFull.get("shuffle_state"))
+            # grabs the boolean for shuffle
+            repeatState = str(csFull.get("repeat_state"))
+            # grabs the string for repeat
+
             csPlayState = bool(csFull.get("is_playing"))
             # grabs the playback state (true/false)
 
@@ -4038,6 +5282,16 @@ def song(pictureQueue: queue.Queue, event):
                 # gets the list of external urls attached to that playlist
                 csPlaylistURL = csPlaylistURLs.get("spotify")
                 # grabs the Spotify playlist URL
+                csPlaylistURI: str = csPlaylist.get("uri")
+                # grabs the Spotify playlist name (eg. spotify:playlist:XJgD935nAih39b4)
+                if csPlaylistURI:
+                # if the URI grab is successful
+                    csPlaylistURI = csPlaylistURI.split(":")[2]
+                    # splits by the colon symbol, grabs the 3rd element (the actual ID)
+                if csPlaylistURI in spotifyConfig:
+                # if the playlist is stored in the map
+                    csPlaylistName = spotifyConfig[csPlaylistURI]
+                    # gets the name of the playlist from the map
                 onPlaylist = True
                 # sets onPlaylist to true
 
@@ -4073,9 +5327,7 @@ def song(pictureQueue: queue.Queue, event):
                 csURL = "https://github.com/EllEff-Git/Discord-Spotify-Integration/"
                 # sets url to fallback
 
-
         ### SHAAless Behavior ###
-
 
             if not os.path.exists(SHAAdir) or disableShaa:
             # if not installed as an addon to Spotify Analyser, will not send numbers forward - rather just configured, set fields
@@ -4111,56 +5363,34 @@ def song(pictureQueue: queue.Queue, event):
 
                     if shaaInfoDetails == "Volume":
                     # if the config calls for volume
-                        try:
-                        # tries to get the volume (not supported by all devices)
-                            shaaDetailField = f"{csDevice.get("volume_percent")}%"
-                            # takes the volume and makes it a percentage
-                        except:
-                        # if it can't
-                            shaaDetailField = "some volume"
-                            # puts a fallback string
+                        shaaDetailField = f"{volumeLevel}%"
+                        # takes the volume and makes it a percentage
                         cppLargeHoverList.append(songInfoFormatDetails)
                         # uses the user-formatted detail text
                     
                     elif shaaInfoDetails == "Repeat":
                     # if the config calls for repeat state
-                        try:
-                        # tries to get the repeat state boolean (some devices don't support)
-                            repeatState = csFull.get("repeat_state")
-                            # grabs the boolean
-
-                            if repeatState:
-                                # if repeat state returns True
-                                shaaDetailField = "on Repeat"
-                                # adds string form
-                            else:
-                                # if repeat state doesn't return True
-                                shaaDetailField = "not on Repeat"
-                                # adds string form
-                        except:
-                            shaaDetailField = "may be on Repeat"
-                            # if it fails, puts a fallback string
+                        if repeatState != "off":
+                        # if repeat state isn't off
+                            shaaDetailField = "on Repeat"
+                            # adds string form
+                        else:
+                        # if repeat state is off
+                            shaaDetailField = "not on Repeat"
+                            # adds string form
                         cppLargeHoverList.append(songInfoFormatDetails)
                         # uses the user-formatted detail text
 
                     elif shaaInfoDetails == "Shuffle":
                     # if the config calls for shuffle state
-                        try:
-                        # tries to get the shuffle state boolean (some devices don't support)
-                            shuffleState = csFull.get("shuffle_state")
-                            # grabs the boolean
-
-                            if shuffleState:
-                                # if shuffle state returns True
-                                shaaDetailField = "on Shuffle"
-                                # adds string form
-                            else:
-                                # if shuffle state doesn't return True
-                                shaaDetailField = "not on Shuffle"
-                                # adds string form
-                        except:
-                            shaaDetailField = "may be on Shuffle"
-                            # if it fails, puts a fallback string
+                        if shuffleState:
+                        # if shuffle state returns True
+                            shaaDetailField = "on Shuffle"
+                            # adds string form
+                        else:
+                        # if shuffle state doesn't return True
+                            shaaDetailField = "not on Shuffle"
+                            # adds string form
                         cppLargeHoverList.append(songInfoFormatDetails)
                         # uses the user-formatted detail text
                     else:
@@ -4190,6 +5420,21 @@ def song(pictureQueue: queue.Queue, event):
             # creates a new variable with the current song's URI
             altURI = None
             # creates a new variable to store a mapped version of the song's URI
+            firstTimePlay = False
+            # defaults the first time play special text to False (off)
+
+            if enableMapping:
+            # if URI mapping is enabled
+                if finalURI not in maplessURIs or maplessURIs.get(finalURI, {}).get("Song Name") is None:
+                # if the URI is not in the URI list yet, or it doesn't have nested data
+                    maplessURIs[finalURI] = {"Song Name": csSongName, "Artist": csArtistList[0]}
+                    # adds it to the dictionary of URIs (adds name and artist)
+                    if enableUpdates:
+                    # if the user updates are enabled
+                        mainWin.labelSwap.emit(f"URI added to list", 0)
+                        # user update
+                    firstTimePlay = True
+                    # sets the first time play to True (-> special text, if enabled)
 
         ### SHAA Behavior ###
 
@@ -4202,22 +5447,13 @@ def song(pictureQueue: queue.Queue, event):
 
                 if enableMapping:
                 # if URI mapping is enabled
-
-                    if finalURI not in maplessURIs or maplessURIs.get(finalURI, {}).get("Song Name") is None:
-                    # if the URI is not in the URI list yet, or it doesn't have nested data
-                        maplessURIs[finalURI] = {"Song Name": csSongName, "Artist": csArtistList[0]}
-                        # adds it to the dictionary of URIs (adds name and artist)
-                        if enableUpdates:
-                        # if the user updates are enabled
-                            mainWin.labelSwap.emit(f"URI added to list", 0)
-                            # user update
-                        if enableFirstTime and finalURI not in maplessURIs:
-                        # if first time behavior is enabled and this branch is set off by it not being stored ()
-                            firstPlay = True
-                            # track hasn't been played before (since it's not in the URI list)
+                    if enableFirstTime and firstTimePlay:
+                    # if first time behavior is enabled and this branch is set off by it not being stored ()
+                        firstPlay = True
+                        # track hasn't been played before (since it's not in the URI list)
 
                     altURImap: dict | str = uriMap.get(csURI)
-                    # gets the matching URI's dictionary (which contains the alternate URI(s), name and artist or just a string)
+                    # gets the matching URI's dictionary (which contains the alternate URI(s), name and artist / or just a string)
 
                     if altURImap:
                     # if the URI has stored data
@@ -4488,59 +5724,36 @@ def song(pictureQueue: queue.Queue, event):
 
                     elif shaaInfoDetails == "Volume":
                     # if the config calls for volume
-                        try:
-                        # tries to get the volume (not supported by all devices)
-                            shaaDetailField = f"{csDevice.get("volume_percent")}%"
-                            # takes the volume and makes it a percentage
-                        except:
-                        # if it can't
-                            shaaDetailField = "some volume"
-                            # puts a fallback string
+                        shaaDetailField = f"{volumeLevel}%"
+                        # takes the volume and makes it a percentage
                         cppLargeHoverList.append(songInfoFormatDetails)
                         # uses the user-formatted detail text
                     
                     elif shaaInfoDetails == "Repeat":
                     # if the config calls for repeat state
-                        try:
-                        # tries to get the repeat state boolean (some devices don't support)
-                            repeatState = csFull.get("repeat_state")
-                            # grabs the boolean
-
-                            if repeatState:
-                                # if repeat state returns True
-                                shaaDetailField = "on Repeat"
-                                # adds string form
-                            else:
-                                # if repeat state doesn't return True
-                                shaaDetailField = "not on Repeat"
-                                # adds string form
-                        except:
-                            shaaDetailField = "may be on Repeat"
-                            # if it fails, puts a fallback string
+                        if repeatState != "off":
+                        # if repeat state isn't off
+                            shaaDetailField = "on Repeat"
+                            # adds string form
+                        else:
+                        # if repeat state is off
+                            shaaDetailField = "not on Repeat"
+                            # adds string form
                         cppLargeHoverList.append(songInfoFormatDetails)
                         # uses the user-formatted detail text
 
                     elif shaaInfoDetails == "Shuffle":
                     # if the config calls for shuffle state
-                        try:
-                        # tries to get the shuffle state boolean (some devices don't support)
-                            shuffleState = csFull.get("shuffle_state")
-                            # grabs the boolean
-
-                            if shuffleState:
-                                # if shuffle state returns True
-                                shaaDetailField = "on Shuffle"
-                                # adds string form
-                            else:
-                                # if shuffle state doesn't return True
-                                shaaDetailField = "not on Shuffle"
-                                # adds string form
-                        except:
-                            shaaDetailField = "may be on Shuffle"
-                            # if it fails, puts a fallback string
+                        if shuffleState:
+                        # if shuffle state returns True
+                            shaaDetailField = "on Shuffle"
+                            # adds string form
+                        else:
+                        # if shuffle state doesn't return True
+                            shaaDetailField = "not on Shuffle"
+                            # adds string form
                         cppLargeHoverList.append(songInfoFormatDetails)
                         # uses the user-formatted detail text
-
                 else:
                 # if the config option doesn't match any of the set defaults
                     shaaDetailField = shaaInfoDetails
@@ -4777,6 +5990,7 @@ def song(pictureQueue: queue.Queue, event):
                 "Album": cppAlbumName,
                 "Album Name": (csAlbumName if not isLocalSong else "A local album"),
                 "Album URL": (csAlbumURL if not isLocalSong else "A local album"),
+                "Playlist Name": (csPlaylistName if onPlaylist else "No playlist"),
                 "Playlist URL": (csPlaylistURL if onPlaylist else "No playlist"),
                 "Spotify Image": (csCover if not isLocalSong else "https://i.imgur.com/FeUsGIz.png"),
                 "State": cppState,
@@ -4793,6 +6007,9 @@ def song(pictureQueue: queue.Queue, event):
                 "Track ID": trackCounter,
                 "URI": csURI,
                 "Mapped URI": (altURI if altURI else "N/A"),
+                "Shuffle": shuffleState,
+                "Repeat": repeatState, 
+                "Volume": volumeLevel,
                 "Playcount": (shaaPlaycountSong if shaaPlaycountSong is not None else "N/A"),
                 "Playtime": (shaaPlaytimeMin if shaaPlaytimeMin is not None else "N/A"),
                 "SHAA": (not disableShaa)
@@ -4812,6 +6029,28 @@ def song(pictureQueue: queue.Queue, event):
             "Small URL": cppFull["Small URL"]
         }
         # forms a smaller dictionary of the current song's info (this is just for the "blacklist" preview)
+
+        if csURI and csURI not in recentTracks:
+        # if the URI isn't in the deque of recent tracks
+            recentTracks.append(csURI)
+            # adds the URI
+
+        if IsBeta and csFull and csFull.get("item"):
+        # if the app is in beta mode and the dict is valid
+            if csPlaylistName == "Omnia" and shuffleState:
+            # debug playlist active + shuffle is on
+                if csURI and csURI in debugMap:
+                # if this track is in the map already
+                    debugMap[csURI]["count"] = (debugMap.get(csURI, {}).get("count", 1) + 1)
+                    # grabs the existing count, adds 1, stores
+                elif csURI and csURI not in debugMap:
+                # track not in map yet
+                    debugSongName = cppFull.get("Song Name")
+                    # grabs the stored name of the song
+                    if debugSongName and debugSongName != "A song":
+                    # valid name
+                        debugMap[csURI] = {"count": 1, "song": debugSongName}
+                        # stores the debug map
 
         cppPackets(cppFull)
         # sends the formed dictionary to the C++ program
@@ -4852,8 +6091,15 @@ def looper():
                 mainWin.saveSignal.emit("Auto-Save")
                 # sends a save signal to the stopping function of main window (but with not "Shut Down", so it saves, doesn't quit)
 
-        info = authPlayback()
+        info = spotifyGrabber()
         # picks up all the info Spotify sends in an update
+        if info and info.get("blocked"):
+        # if the info packet is valid, but it's currently blocked (waiting for something else)
+            time.sleep(2)
+            # waits 2 seconds
+            continue
+            # resets loop
+
         currentInfo = info
         # sets the global variable to match
 
@@ -4899,7 +6145,7 @@ def looper():
         # grabs the URI of the song, stores it
         songName = (info.get("item").get("name"))
         # stores name for display purposes
-        songProg = ((info.get("progress_ms")) / 1000)
+        songProg = int((info.get("progress_ms", 180000)) / 1000)
         # grabs the progress of the song at the pull time (ms/1000 = seconds)
         playing = bool(info.get("is_playing"))
         # checks the pause state (True if playing, False if not)
@@ -4934,7 +6180,7 @@ def looper():
                 mainWin.labelSwap.emit(f"First song: {songName}, has been successfully processed", 3)
                 # if user wants feedback, sends this
 
-        songDur = ((info.get("item")).get("duration_ms") / 1000)
+        songDur = int((info.get("item")).get("duration_ms", 180000) / 1000)
         # grabs both the current time and length of the song (in seconds)
         songLeft = (songDur - songProg)
         # calculates the time left on the song
@@ -4951,17 +6197,20 @@ def looper():
         # if a pause has been triggered
         # if the playback was cut and is now restored
 
+            songDurMin, songDurSec = divmod(songDur, 60)
+            # splits the song duration seconds into minutes and seconds (logging QoL)
+
             if playbackRestored and (currentURI == songURI):
             # if the song "change" is because playback was restored and it's the same song
-                mainWin.labelSwap.emit(f"Playback resumed, API rate back to 1/{refreshTime}s", 3)
+                mainWin.labelSwap.emit(f"Playback resumed, API rate back to 1x/{refreshTime}s", 3)
                 # user inform
             elif playbackRestored and (currentURI != songURI):
             # playback was restored AND it's a new song
-                mainWin.labelSwap.emit(f"Playback resumed: {songName}, duration: {songDur:,.0f} seconds", 3)
+                mainWin.labelSwap.emit(f"Playback resumed: {songName}, duration: {songDurMin}:{songDurSec:02d}", 3)
                 # user inform
             elif enableUpdates and not pauseUpdated:
             # if console updates are enabled and this change wasn't triggered by a pause
-                mainWin.labelSwap.emit(f"{songName}, duration: {songDur:,.0f} seconds", 3)
+                mainWin.labelSwap.emit(f"{songName}, duration: {songDurMin}:{songDurSec:02d}", 3)
                 # user update on new song
             elif enableUpdates and pauseUpdated and playing:
             # if console updates are enabled and this change *was* triggered by a pause
@@ -5033,6 +6282,7 @@ cppThread = None
 mainThread = None
 songThreadEvent = None
 cppThreadEvent = None
+spPostThread = None
 # all start as None so they can be reassigned later (to None and something)
 
 spDataThread = threading.Thread(target = runSPData, daemon=True)
@@ -5044,7 +6294,7 @@ spDataThread = threading.Thread(target = runSPData, daemon=True)
 
 def startStart():
     """The function that starts the starter"""
-    global bg, picThread, songThread, cppThread, mainThread, songThreadEvent, cppThreadEvent
+    global bg, picThread, songThread, cppThread, mainThread, songThreadEvent, cppThreadEvent, spPostThread
     # global -> local
 
     bg = pictureClass(picCycleList, picCycleType, picCycleTime, pictureQueue)
@@ -5060,10 +6310,12 @@ def startStart():
     # creates a thread for the picture changer
     cppThread = threading.Thread(target = runCpp, daemon=True, args=(cppThreadEvent,))
     # creates a thread for the C++ program to run in - this way it won't stop the main process
-    songThread = threading.Thread(target = song, daemon=True, args=(pictureQueue, songThreadEvent,))
+    songThread = threading.Thread(target = songParser, daemon=True, args=(pictureQueue,))
     # creates the song thread
+    spPostThread = threading.Thread(target = spotifyPostLooper, daemon=True)
+    # creates a thread for the Spotify POST looper
     mainThread = threading.Thread(target = mainStart, daemon=True)
-    # runs the main program function in a thread
+    # creates a thread for the main program logic
 
     mainWin.iconChanger("Spotify", "Green", "Icon")
     mainWin.iconChanger("Discord", "Green", "Icon")
@@ -5074,7 +6326,7 @@ def startStart():
 
 def restartStart():
     """The function that restarts the program"""
-    global bg, picThread, songThread, cppThread, mainThread, songThreadEvent, cppThreadEvent
+    global bg, picThread, songThread, cppThread, mainThread, songThreadEvent, cppThreadEvent, spPostThread
     # global -> local
 
     bg = None
@@ -5084,6 +6336,7 @@ def restartStart():
     mainThread = None
     songThreadEvent = None
     cppThreadEvent = None
+    spPostThread = None
     # all start as None so they can be reassigned later (to None and something)
 
 def mainStart():
@@ -5097,13 +6350,18 @@ def mainStart():
     # calls the URI loading function to grab all global variables
     blacklistReader()
     # runs the blacklist reader to get the blacklist
-    eventer()
+    spotifyAuthForm()
     # runs the event reassigner (the Spotify authorisation stuff)
+
+    time.sleep(3)
+    # gives a few seconds for the Spotify auth to be set before calling accessing threads
 
     bg.start()
     # runs the "background" class, which handles the picture updates
     picThread.start()
     # starts the picture thread
+    spPostThread.start()
+    # starts the Spotify POST looper to ensure new calls are accepted ASAP
     songThread.start()
     # starts the song thread to get updated info
 
