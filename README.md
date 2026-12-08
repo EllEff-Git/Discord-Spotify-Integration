@@ -26,7 +26,7 @@ It's easy to run, even easier to configure and features a ton of vast customisat
 
 - Want to occasionally go private? There's an option to pause Rich Presence updating, so you can jam out in peace. *(>v0.11.19.1046)* <br/>
 
-- Tired of Spotify's default Shuffle sucking? DSI has an included queue method that offers more options and better "true" randomness to your listening habits. *(>v0.12.)* <br/>
+- Tired of Spotify's default Shuffle sucking? DSI has an included queue method that offers more options and better "true" randomness to your listening habits. *(>v0.12.8.1932)* <br/>
 
 ## Download
 ### [Download latest](https://github.com/EllEff-Git/Discord-Spotify-Integration/releases/latest/download/DSI-Setup.exe)
